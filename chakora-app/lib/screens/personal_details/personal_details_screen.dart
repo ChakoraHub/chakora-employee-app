@@ -22,6 +22,9 @@ class _PersonalDetailsScreenState extends State<PersonalDetailsScreen> {
 
   DateTime? _selectedDate;
   bool _isLoading = false;
+  bool _isSaving = false;
+  bool _hasLoadedProfile = false;
+  String? _loadError;
   String _department = '';
   String _designation = '';
   String _employeeId = '';
@@ -32,28 +35,62 @@ class _PersonalDetailsScreenState extends State<PersonalDetailsScreen> {
     _loadProfile();
   }
 
-  Future<void> _loadProfile() async {
-    setState(() => _isLoading = true);
+  void _applyProfile(Map<String, dynamic> profile) {
+    _firstNameController.text = (profile['first_name'] ?? '').toString();
+    _lastNameController.text = (profile['last_name'] ?? '').toString();
+    _emailController.text = (profile['email'] ?? '').toString();
+    _phoneController.text = (profile['phone'] ?? '').toString();
+    final dobText = (profile['dob'] ?? '').toString();
+    _dobController.text = dobText;
+    if (dobText.isNotEmpty) {
+      _selectedDate = DateTime.tryParse(dobText);
+    }
+    _addressController.text = (profile['address'] ?? '').toString();
+    _department = (profile['department'] ?? '').toString();
+    _designation = (profile['designation'] ?? '').toString();
+    _employeeId = (profile['employee_id'] ?? '').toString();
+    _hasLoadedProfile = true;
+  }
+
+  Future<void> _loadProfile({bool forceRefresh = false}) async {
+    setState(() {
+      _isLoading = true;
+      _loadError = null;
+    });
     try {
-      final profile = await EmployeeApiService().getProfile();
-      if (profile != null && mounted) {
+      final res = await EmployeeApiService().fetchProfileResult(
+        forceRefresh: forceRefresh,
+      );
+      if (!mounted) return;
+      if (res.isSuccess && res.data != null) {
         setState(() {
-          _firstNameController.text = (profile['first_name'] ?? '').toString();
-          _lastNameController.text = (profile['last_name'] ?? '').toString();
-          _emailController.text = (profile['email'] ?? '').toString();
-          _phoneController.text = (profile['phone'] ?? '').toString();
-          _dobController.text = (profile['dob'] ?? '').toString();
-          _addressController.text = (profile['address'] ?? '').toString();
-          _department = (profile['department'] ?? '').toString();
-          _designation = (profile['designation'] ?? '').toString();
-          _employeeId = (profile['employee_id'] ?? '').toString();
+          _applyProfile(res.data!);
           _isLoading = false;
         });
-      } else if (mounted) {
-        setState(() => _isLoading = false);
+        if (forceRefresh) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text('Profile loaded and saved locally.'),
+              backgroundColor: Color(0xFF0078D4),
+              duration: Duration(seconds: 2),
+            ),
+          );
+        }
+      } else {
+        setState(() {
+          _loadError = res.message.isNotEmpty
+              ? res.message
+              : 'Unable to load profile details.';
+          _isLoading = false;
+        });
       }
-    } catch (_) {
-      if (mounted) setState(() => _isLoading = false);
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _loadError = 'Unable to load profile: $e';
+          _isLoading = false;
+        });
+      }
     }
   }
 
@@ -113,40 +150,51 @@ class _PersonalDetailsScreenState extends State<PersonalDetailsScreen> {
   void _savePersonalDetails() async {
     if (_formKey.currentState!.validate()) {
       setState(() {
-        _isLoading = true;
+        _isSaving = true;
       });
 
       try {
-        // Simulate API call - Replace with actual backend call
-        await Future.delayed(const Duration(seconds: 1));
-
-        // Prepare data to save
-        final Map<String, dynamic> personalData = {
-          'firstName': _firstNameController.text,
-          'lastName': _lastNameController.text,
-          'dateOfBirth': _dobController.text,
-          'email': _emailController.text,
-          'phone': _phoneController.text,
-          'address': _addressController.text,
+        final personalData = <String, dynamic>{
+          'first_name': _firstNameController.text.trim(),
+          'last_name': _lastNameController.text.trim(),
+          'dob': _dobController.text.trim(),
+          'email': _emailController.text.trim(),
+          'phone': _phoneController.text.trim(),
+          'address': _addressController.text.trim(),
         };
 
-        print('Saving personal details: $personalData');
+        final res = await EmployeeApiService().updateProfile(personalData);
+        if (!mounted) return;
 
-        // Show success message
-        if (mounted) {
+        if (res.isSuccess) {
+          if (res.data != null) {
+            setState(() => _applyProfile(res.data!));
+          }
           ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(
-              content: Text('Personal details saved successfully'),
+            SnackBar(
+              content: Text(
+                res.message.isNotEmpty
+                    ? res.message
+                    : 'Personal details saved successfully',
+              ),
               backgroundColor: Colors.green,
-              duration: Duration(seconds: 2),
+              duration: const Duration(seconds: 2),
+            ),
+          );
+        } else {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(
+                res.message.isNotEmpty
+                    ? res.message
+                    : 'Failed to update personal details.',
+              ),
+              backgroundColor: Colors.red,
+              duration: const Duration(seconds: 3),
             ),
           );
         }
-
-        // Optional: Navigate back after saving
-        // Navigator.pop(context, personalData);
       } catch (e) {
-        // Show error message
         if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
             SnackBar(
@@ -159,7 +207,7 @@ class _PersonalDetailsScreenState extends State<PersonalDetailsScreen> {
       } finally {
         if (mounted) {
           setState(() {
-            _isLoading = false;
+            _isSaving = false;
           });
         }
       }
@@ -175,6 +223,21 @@ class _PersonalDetailsScreenState extends State<PersonalDetailsScreen> {
           onPressed: () => Navigator.pop(context),
         ),
         title: const Text('Employee Personal Details'),
+        actions: [
+          IconButton(
+            tooltip: 'Load Profile',
+            icon: _isLoading
+                ? const SizedBox(
+                    width: 18,
+                    height: 18,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : const Icon(Icons.refresh_rounded),
+            onPressed: (_isLoading || _isSaving)
+                ? null
+                : () => _loadProfile(forceRefresh: true),
+          ),
+        ],
         backgroundColor: Colors.white,
         elevation: 0,
         titleTextStyle: const TextStyle(
@@ -185,13 +248,55 @@ class _PersonalDetailsScreenState extends State<PersonalDetailsScreen> {
         iconTheme: const IconThemeData(color: Color(0xFF333333)),
       ),
       body: SafeArea(
-        child: SingleChildScrollView(
-          child: Padding(
-            padding: const EdgeInsets.all(20.0),
-            child: Column(
-              children: [
-                // Container for the form
-                Container(
+        child: (_isLoading && !_hasLoadedProfile)
+            ? const Center(child: CircularProgressIndicator())
+            : RefreshIndicator(
+                onRefresh: () => _loadProfile(forceRefresh: true),
+                child: SingleChildScrollView(
+                  physics: const AlwaysScrollableScrollPhysics(),
+                  child: Padding(
+                    padding: const EdgeInsets.all(20.0),
+                    child: Column(
+                      children: [
+                        if (_loadError != null) ...[
+                          Container(
+                            width: double.infinity,
+                            margin: const EdgeInsets.only(bottom: 16),
+                            padding: const EdgeInsets.all(14),
+                            decoration: BoxDecoration(
+                              color: const Color(0xFFFEF2F2),
+                              borderRadius: BorderRadius.circular(8),
+                              border: Border.all(
+                                color: const Color(0xFFFCA5A5),
+                              ),
+                            ),
+                            child: Row(
+                              children: [
+                                const Icon(
+                                  Icons.error_outline,
+                                  color: Color(0xFFDC2626),
+                                ),
+                                const SizedBox(width: 10),
+                                Expanded(
+                                  child: Text(
+                                    _loadError!,
+                                    style: const TextStyle(
+                                      color: Color(0xFF991B1B),
+                                      fontSize: 13,
+                                    ),
+                                  ),
+                                ),
+                                TextButton(
+                                  onPressed: () =>
+                                      _loadProfile(forceRefresh: true),
+                                  child: const Text('Load'),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
+                        // Container for the form
+                        Container(
                   decoration: BoxDecoration(
                     color: Colors.white,
                     borderRadius: BorderRadius.circular(10),
@@ -215,6 +320,19 @@ class _PersonalDetailsScreenState extends State<PersonalDetailsScreen> {
                         ),
                         textAlign: TextAlign.center,
                       ),
+                      if (_employeeId.isNotEmpty) ...[
+                        const SizedBox(height: 6),
+                        Text(
+                          _designation.isNotEmpty
+                              ? '$_employeeId • $_designation ($_department)'
+                              : _employeeId,
+                          style: const TextStyle(
+                            color: Color(0xFF6B7280),
+                            fontSize: 13,
+                          ),
+                          textAlign: TextAlign.center,
+                        ),
+                      ],
                       const SizedBox(height: 30),
 
                       // Form
@@ -409,7 +527,8 @@ class _PersonalDetailsScreenState extends State<PersonalDetailsScreen> {
                             SizedBox(
                               width: double.infinity,
                               child: ElevatedButton(
-                                onPressed: _isLoading ? null : _savePersonalDetails,
+                                onPressed:
+                                    (_isLoading || _isSaving) ? null : _savePersonalDetails,
                                 style: ElevatedButton.styleFrom(
                                   backgroundColor: const Color(0xFF0078D4),
                                   disabledBackgroundColor: Colors.grey,
@@ -418,7 +537,7 @@ class _PersonalDetailsScreenState extends State<PersonalDetailsScreen> {
                                     borderRadius: BorderRadius.circular(5),
                                   ),
                                 ),
-                                child: _isLoading
+                                child: _isSaving
                                     ? const SizedBox(
                                         height: 20,
                                         width: 20,
@@ -460,6 +579,7 @@ class _PersonalDetailsScreenState extends State<PersonalDetailsScreen> {
             ),
           ),
         ),
+              ),
       ),
     );
   }

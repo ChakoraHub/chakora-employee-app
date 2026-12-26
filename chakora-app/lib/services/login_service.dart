@@ -4,6 +4,8 @@
 // Stores the authenticated session in SharedPreferences.
 // NEVER stores PIN or plain-text secrets.
 
+import 'dart:convert';
+
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart'
     show kIsWeb, defaultTargetPlatform, TargetPlatform;
@@ -40,7 +42,8 @@ const String _kDeviceId           = 'employee_device_id';
 const String _kLastPinEmployeeId  = 'last_pin_employee_id';
 
 // Unified Portal Role & Student session keys
-const String _kLoginType          = 'login_type'; // 'employee' | 'student'
+const String _kLoginType              = 'login_type'; // 'employee' | 'student'
+const String _kEmployeeProfilePrefix  = 'employee_profile_cache_';
 const String _kStudentLoggedIn    = 'student_logged_in';
 const String _kStudentUserId      = 'student_user_id';
 const String _kStudentUserName    = 'user_name';
@@ -366,6 +369,10 @@ class LoginService {
 
   Future<void> logout() async {
     final prefs = await SharedPreferences.getInstance();
+    final empId = (prefs.getString(_kEmployeeId) ?? '').trim().toUpperCase();
+    if (empId.isNotEmpty) {
+      await prefs.remove('$_kEmployeeProfilePrefix$empId');
+    }
     await prefs.remove(_kEmployeeId);
     await prefs.remove(_kEmployeeName);
     await prefs.remove(_kEmployeeDept);
@@ -375,6 +382,38 @@ class LoginService {
     if (prefs.getString(_kLoginType) == 'employee') {
       await prefs.remove(_kLoginType);
     }
+  }
+
+  Future<void> saveCachedProfile(Map<String, dynamic> profile) async {
+    final prefs = await SharedPreferences.getInstance();
+    final rawId = (profile['employee_id'] ?? prefs.getString(_kEmployeeId) ?? '')
+        .toString()
+        .trim()
+        .toUpperCase();
+    if (rawId.isEmpty) return;
+    await prefs.setString('$_kEmployeeProfilePrefix$rawId', jsonEncode(profile));
+  }
+
+  Future<Map<String, dynamic>?> getCachedProfile() async {
+    final prefs = await SharedPreferences.getInstance();
+    final empId = (prefs.getString(_kEmployeeId) ?? '').trim().toUpperCase();
+    if (empId.isEmpty) return null;
+    final raw = prefs.getString('$_kEmployeeProfilePrefix$empId');
+    if (raw == null || raw.trim().isEmpty) return null;
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is Map) {
+        return Map<String, dynamic>.from(decoded);
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  Future<void> updateCachedEmployeeName(String fullName) async {
+    final trimmed = fullName.trim();
+    if (trimmed.isEmpty) return;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_kEmployeeName, trimmed);
   }
 
   // -------------------------------------------------------------------------

@@ -3,14 +3,25 @@
 # Single-file FastAPI application for ChakoraHub Employee Portal.
 # Start with: python -m uvicorn main:app --host 0.0.0.0 --port 8040 --reload
 
+import base64
 from contextlib import asynccontextmanager
 from datetime import date, datetime, timedelta, timezone
+import hashlib
+import hmac
+import html
+import json
 import logging
 import os
 import pathlib
+import threading
 from typing import Any, Dict, Optional
+import urllib.request
 
 import bcrypt
+try:
+    import boto3
+except ImportError:
+    boto3 = None
 from dotenv import load_dotenv
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Query, status
 from fastapi.middleware.cors import CORSMiddleware
@@ -42,6 +53,16 @@ _ORACLE_SCHEMA = os.getenv("ORACLE_SCHEMA", "")
 _JWT_SECRET = os.getenv("JWT_SECRET", "")
 _JWT_ALGORITHM = os.getenv("JWT_ALGORITHM", "HS256")
 _JWT_EXPIRE_MINS = int(os.getenv("JWT_EXPIRE_MINUTES", "525600"))
+
+_AWS_REGION = os.getenv("AWS_REGION", "eu-north-1")
+_AWS_SES_ACCESS_KEY_ID = os.getenv("AWS_SES_ACCESS_KEY_ID", "").strip()
+_AWS_SES_SECRET_ACCESS_KEY = os.getenv("AWS_SES_SECRET_ACCESS_KEY", "").strip()
+_ADMIN_EMAIL = os.getenv("ADMIN_EMAIL", "admin@chakorahub.com").strip() or "admin@chakorahub.com"
+_SES_SENDER_EMAIL = os.getenv("SES_SENDER_EMAIL", "").strip() or _ADMIN_EMAIL
+_PUBLIC_APP_URL = os.getenv("PUBLIC_APP_URL", "https://www.chakorahub.com").strip().rstrip("/")
+_LEAVE_SIGNING_SECRET = os.getenv("LEAVE_SIGNING_SECRET", "chakorahub-leave-secret-change-me")
+_REDIS_SERVICE_URL = os.getenv("REDIS_SERVICE_URL", "http://127.0.0.1:6380").strip().rstrip("/")
+_REDIS_EMPLOYEE_DB = int(os.getenv("REDIS_EMPLOYEE_DB", "11"))
 
 _pool: Optional[oracledb.ConnectionPool] = None
 _bearer = HTTPBearer()
@@ -291,6 +312,18 @@ class LeaveApplyRequest(BaseModel):
     reason: str = ""
 
 
+class ProfileUpdateRequest(BaseModel):
+    first_name: str = Field(..., min_length=1, max_length=100)
+    last_name: str = Field(..., min_length=1, max_length=100)
+    email: str = Field(..., min_length=3, max_length=150)
+    phone: str = Field(..., min_length=6, max_length=30)
+    dob: str = ""
+    address: str = ""
+    gender: Optional[str] = None
+    emergency_contact_name: Optional[str] = None
+    emergency_contact_phone: Optional[str] = None
+
+
 # ---------------------------------------------------------------------------
 # Auth Service Logic
 # ---------------------------------------------------------------------------
@@ -409,11 +442,19 @@ def authenticate_employee(identifier: str, password: str) -> LoginResponse:
                         status_code=401,
                     )
 
-                try:
-                    pwd_valid = check_password_hash(stored_hash, password)
-                except Exception:
-                    logger.error("check_password_hash error for employee (hash format)")
-                    pwd_valid = False
+                if stored_hash.startswith(("scrypt:", "pbkdf2:")):
+                    try:
+                        pwd_valid = check_password_hash(stored_hash, password)
+                    except Exception:
+                        logger.error("check_password_hash error for employee (hash format)")
+                        pwd_valid = False
+                elif stored_hash.startswith(("$2a$", "$2b$", "$2y$")):
+                    try:
+                        pwd_valid = bcrypt.checkpw(password.encode(), stored_hash.encode())
+                    except Exception:
+                        pwd_valid = False
+                else:
+                    pwd_valid = hmac.compare_digest(stored_hash, password)
 
                 if not pwd_valid:
                     raise AuthError("Invalid Employee ID/Email or password.", status_code=401)
@@ -772,6 +813,101 @@ def get_employee_profile(employee_id: str) -> dict:
         conn.close()
 
 
+def update_employee_profile(employee_id: str, data: dict) -> dict:
+    """Persist employee personal details into Oracle and return refreshed profile."""
+    prefix = get_schema_prefix()
+    emp_id = employee_id.strip().upper()
+
+    first_name = str(data.get("first_name") or "").strip()
+    last_name = str(data.get("last_name") or "").strip()
+    email = str(data.get("email") or "").strip()
+    phone = str(data.get("phone") or "").strip()
+    dob = str(data.get("dob") or "").strip()
+    address = str(data.get("address") or "").strip()
+    gender = data.get("gender")
+    ec_name = data.get("emergency_contact_name")
+    ec_phone = data.get("emergency_contact_phone")
+
+    if not first_name or not last_name or not email or not phone:
+        raise ValueError("First name, last name, email, and phone are required.")
+
+    if dob:
+        try:
+            datetime.strptime(dob, "%Y-%m-%d")
+        except Exception as exc:
+            raise ValueError("Invalid date of birth format. Expected YYYY-MM-DD.") from exc
+
+    full_name = f"{first_name} {last_name}".strip()
+    conn = get_connection()
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                f"""
+                SELECT COUNT(*)
+                FROM {prefix}EMPLOYEE_REGISTRATIONS
+                WHERE UPPER(EMPLOYEE_ID) = :emp_id
+                """,
+                {"emp_id": emp_id},
+            )
+            reg_exists = cur.fetchone()[0] > 0
+
+            if reg_exists:
+                set_clauses = [
+                    "FIRST_NAME = :first_name",
+                    "LAST_NAME = :last_name",
+                    "FULL_NAME = :full_name",
+                    "EMAIL = :email",
+                    "PHONE = :phone",
+                    "ADDRESS = :address",
+                    "UPDATED_AT = SYSTIMESTAMP",
+                ]
+                binds: Dict[str, Any] = {
+                    "first_name": first_name,
+                    "last_name": last_name,
+                    "full_name": full_name,
+                    "email": email,
+                    "phone": phone,
+                    "address": address,
+                    "emp_id": emp_id,
+                }
+                if dob:
+                    set_clauses.append("DATE_OF_BIRTH = TO_DATE(:dob, 'YYYY-MM-DD')")
+                    binds["dob"] = dob
+                if gender is not None:
+                    set_clauses.append("GENDER = :gender")
+                    binds["gender"] = str(gender).strip()
+                if ec_name is not None:
+                    set_clauses.append("EMERGENCY_CONTACT_NAME = :ec_name")
+                    binds["ec_name"] = str(ec_name).strip()
+                if ec_phone is not None:
+                    set_clauses.append("EMERGENCY_CONTACT_PHONE = :ec_phone")
+                    binds["ec_phone"] = str(ec_phone).strip()
+
+                cur.execute(
+                    f"""
+                    UPDATE {prefix}EMPLOYEE_REGISTRATIONS
+                    SET {", ".join(set_clauses)}
+                    WHERE UPPER(EMPLOYEE_ID) = :emp_id
+                    """,
+                    binds,
+                )
+
+            cur.execute(
+                f"""
+                UPDATE {prefix}EMP_NRM_EMPLOYEES
+                SET EMPLOYEE_NAME = :full_name,
+                    EMAIL = :email
+                WHERE UPPER(EMPLOYEE_ID) = :emp_id
+                """,
+                {"full_name": full_name, "email": email, "emp_id": emp_id},
+            )
+        conn.commit()
+    finally:
+        conn.close()
+
+    return get_employee_profile(emp_id)
+
+
 def get_employee_hierarchy(employee_id: str) -> dict:
     prefix = get_schema_prefix()
     emp_id = employee_id.strip().upper()
@@ -913,12 +1049,409 @@ def get_employee_hierarchy(employee_id: str) -> dict:
         conn.close()
 
 
+def _parse_date_obj(value: Any) -> Optional[date]:
+    if value is None:
+        return None
+    if isinstance(value, datetime):
+        return value.date()
+    if isinstance(value, date):
+        return value
+    raw = str(value).strip()
+    if not raw:
+        return None
+    for fmt in ("%Y-%m-%d", "%Y-%m-%d %H:%M:%S", "%d-%b-%y", "%d-%b-%Y"):
+        try:
+            return datetime.strptime(raw[:19], fmt).date()
+        except Exception:
+            continue
+    try:
+        return datetime.fromisoformat(raw.replace("Z", "")).date()
+    except Exception:
+        return None
+
+
+def _get_leave_date_map(
+    cur: Any,
+    prefix: str,
+    emp_id: str,
+    target_date: Optional[str] = None,
+) -> Dict[str, Dict[str, str]]:
+    """Build {YYYY-MM-DD: leave metadata} for active (Approved/Pending) leaves."""
+    sql = f"""
+        SELECT LEAVE_ID, LEAVE_TYPE, START_DATE, END_DATE, STATUS, REASON
+        FROM {prefix}EMP_NRM_LEAVE
+        WHERE UPPER(EMPLOYEE_ID) = :emp_id
+          AND UPPER(NVL(STATUS, 'Pending')) NOT IN ('REJECTED', 'CANCELLED')
+    """
+    binds: Dict[str, Any] = {"emp_id": emp_id}
+    if target_date:
+        sql += " AND TO_DATE(:target_date, 'YYYY-MM-DD') BETWEEN TRUNC(START_DATE) AND TRUNC(END_DATE)"
+        binds["target_date"] = target_date
+    sql += " ORDER BY CASE WHEN UPPER(STATUS) = 'APPROVED' THEN 0 ELSE 1 END, APPLIED_AT DESC"
+
+    cur.execute(sql, binds)
+    leave_map: Dict[str, Dict[str, str]] = {}
+    for row in cur.fetchall():
+        lid = _to_str(row[0])
+        ltype = _to_str(row[1]) or "Casual"
+        s_dt = _parse_date_obj(row[2])
+        e_dt = _parse_date_obj(row[3]) or s_dt
+        lstatus = _to_str(row[4]) or "Pending"
+        reason = _to_str(row[5])
+        if not s_dt or not e_dt:
+            continue
+        if target_date:
+            d_obj = _parse_date_obj(target_date)
+            if d_obj and s_dt <= d_obj <= e_dt and target_date not in leave_map:
+                leave_map[target_date] = {
+                    "leave_id": lid,
+                    "leave_type": ltype,
+                    "leave_status": lstatus,
+                    "reason": reason,
+                }
+            continue
+        day_cursor = s_dt
+        while day_cursor <= e_dt:
+            d_str = day_cursor.strftime("%Y-%m-%d")
+            if d_str not in leave_map or lstatus.strip().lower() == "approved":
+                leave_map[d_str] = {
+                    "leave_id": lid,
+                    "leave_type": ltype,
+                    "leave_status": lstatus,
+                    "reason": reason,
+                }
+            day_cursor += timedelta(days=1)
+    return leave_map
+
+
+def _build_leave_note(leave_info: Dict[str, str]) -> str:
+    ltype = leave_info.get("leave_type") or "Leave"
+    lstatus = leave_info.get("leave_status") or "Pending"
+    reason = leave_info.get("reason") or ""
+    base = f"On Leave ({ltype} - {lstatus})"
+    return f"{base}: {reason}" if reason else base
+
+
+def _ses_client():
+    if boto3 is None:
+        raise RuntimeError("boto3 is not installed")
+    kwargs: Dict[str, Any] = {"region_name": _AWS_REGION}
+    if _AWS_SES_ACCESS_KEY_ID and _AWS_SES_SECRET_ACCESS_KEY:
+        kwargs["aws_access_key_id"] = _AWS_SES_ACCESS_KEY_ID
+        kwargs["aws_secret_access_key"] = _AWS_SES_SECRET_ACCESS_KEY
+    return boto3.client("ses", **kwargs)
+
+
+def _sign_leave_token(leave_id: str, action: str) -> str:
+    payload = f"{leave_id}|{action}"
+    sig = hmac.new(
+        _LEAVE_SIGNING_SECRET.encode("utf-8"),
+        payload.encode("utf-8"),
+        hashlib.sha256,
+    ).hexdigest()
+    return base64.urlsafe_b64encode(f"{payload}|{sig}".encode("utf-8")).decode("utf-8")
+
+
+def _email_shell_html(
+    icon: str,
+    heading: str,
+    subheading: str,
+    rows_html: str,
+    footer_note: str = "",
+    action_html: str = "",
+) -> str:
+    safe_heading = html.escape(heading)
+    safe_subheading = html.escape(subheading)
+    safe_admin = html.escape(_ADMIN_EMAIL)
+    return f"""<!DOCTYPE html>
+<html lang="en">
+<head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1.0">
+<title>{safe_heading} – ChakoraHub</title></head>
+<body style="margin:0;padding:0;background-color:#eef2f7;font-family:Arial,Helvetica,sans-serif;">
+  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background-color:#eef2f7;padding:32px 0;">
+    <tr><td align="center">
+      <table role="presentation" width="600" cellpadding="0" cellspacing="0" border="0" style="max-width:600px;width:100%;background-color:#ffffff;border-radius:12px;overflow:hidden;box-shadow:0 4px 24px rgba(0,0,0,0.08);">
+        <tr><td align="center" style="padding:36px 32px 24px;">
+          <div style="font-size:48px;line-height:1;margin-bottom:8px;">{icon}</div>
+          <div style="font-size:18px;font-weight:700;color:#1a2340;letter-spacing:0.04em;margin-bottom:10px;">ChakoraHub</div>
+          <div style="font-size:15px;color:#5b9bd5;font-weight:500;">{safe_subheading}</div>
+        </td></tr>
+        <tr><td style="padding:0 32px 32px;">
+          <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background-color:#f0f5fb;border-radius:10px;border-left:4px solid #4a90d9;overflow:hidden;">
+            <tr><td style="padding:20px 24px;">
+              <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">{rows_html}</table>
+            </td></tr>
+          </table>
+          {action_html}
+        </td></tr>
+        <tr><td align="center" style="padding:20px 32px 36px;border-top:1px solid #edf2f7;">
+          <p style="margin:0;font-size:13px;color:#a0aec0;line-height:1.7;">
+            {html.escape(footer_note)}Questions? Write to
+            <a href="mailto:{safe_admin}" style="color:#5b9bd5;text-decoration:none;font-weight:600;">{safe_admin}</a>
+          </p>
+        </td></tr>
+      </table>
+    </td></tr>
+  </table>
+</body></html>"""
+
+
+def _email_row_html(icon: str, label: str, value: str) -> str:
+    return (
+        f'<tr><td width="36" valign="middle" style="padding:10px 8px 10px 0;font-size:18px;">{icon}</td>'
+        f'<td width="160" valign="middle" style="padding:10px 8px;font-size:14px;font-weight:700;color:#2d3748;">{html.escape(label)}</td>'
+        f'<td valign="middle" style="padding:10px 8px;font-size:14px;color:#2d3748;">{html.escape(value or "—")}</td></tr>'
+    )
+
+
+def _resolve_employee_and_manager_contacts(cur: Any, prefix: str, emp_id: str) -> Dict[str, str]:
+    emp_name = emp_id
+    emp_email = ""
+    mgr_id = ""
+    mgr_email = ""
+
+    cur.execute(
+        f"""
+        SELECT FULL_NAME, EMAIL, MANAGER_ID
+        FROM {prefix}EMPLOYEE_REGISTRATIONS
+        WHERE UPPER(EMPLOYEE_ID) = :emp_id
+        FETCH FIRST 1 ROWS ONLY
+        """,
+        {"emp_id": emp_id},
+    )
+    reg_row = cur.fetchone()
+    if reg_row:
+        emp_name = _to_str(reg_row[0]) or emp_name
+        emp_email = _to_str(reg_row[1]) or emp_email
+        mgr_id = _to_str(reg_row[2]) or mgr_id
+
+    cur.execute(
+        f"""
+        SELECT EMPLOYEE_NAME, EMAIL
+        FROM {prefix}EMP_NRM_EMPLOYEES
+        WHERE UPPER(EMPLOYEE_ID) = :emp_id
+        FETCH FIRST 1 ROWS ONLY
+        """,
+        {"emp_id": emp_id},
+    )
+    emp_row = cur.fetchone()
+    if emp_row:
+        emp_name = _to_str(emp_row[0]) or emp_name
+        emp_email = emp_email or _to_str(emp_row[1])
+
+    if not mgr_id:
+        try:
+            cur.execute(
+                f"""
+                SELECT MANAGER_ID
+                FROM {prefix}EMP_NRM_JOB_WORK
+                WHERE UPPER(EMPLOYEE_ID) = :emp_id
+                FETCH FIRST 1 ROWS ONLY
+                """,
+                {"emp_id": emp_id},
+            )
+            jw_row = cur.fetchone()
+            if jw_row and jw_row[0]:
+                mgr_id = _to_str(jw_row[0])
+        except Exception:
+            pass
+
+    if mgr_id:
+        mgr_upper = mgr_id.strip().upper()
+        cur.execute(
+            f"""
+            SELECT EMAIL
+            FROM {prefix}EMP_NRM_MANAGERS
+            WHERE UPPER(MANAGER_ID) = :mgr_id
+            FETCH FIRST 1 ROWS ONLY
+            """,
+            {"mgr_id": mgr_upper},
+        )
+        m_row = cur.fetchone()
+        if m_row and m_row[0]:
+            mgr_email = _to_str(m_row[0])
+
+        if not mgr_email:
+            cur.execute(
+                f"""
+                SELECT EMAIL
+                FROM {prefix}EMPLOYEE_REGISTRATIONS
+                WHERE UPPER(EMPLOYEE_ID) = :mgr_id
+                FETCH FIRST 1 ROWS ONLY
+                """,
+                {"mgr_id": mgr_upper},
+            )
+            mr_row = cur.fetchone()
+            if mr_row and mr_row[0]:
+                mgr_email = _to_str(mr_row[0])
+
+        if not mgr_email:
+            cur.execute(
+                f"""
+                SELECT EMAIL
+                FROM {prefix}EMP_NRM_EMPLOYEES
+                WHERE UPPER(EMPLOYEE_ID) = :mgr_id
+                FETCH FIRST 1 ROWS ONLY
+                """,
+                {"mgr_id": mgr_upper},
+            )
+            me_row = cur.fetchone()
+            if me_row and me_row[0]:
+                mgr_email = _to_str(me_row[0])
+
+    return {
+        "employee_name": emp_name,
+        "employee_email": emp_email,
+        "manager_id": mgr_id.upper() if mgr_id else "",
+        "manager_email": mgr_email,
+    }
+
+
+def _invalidate_portal_leave_cache(employee_id: str, manager_id: str = "") -> bool:
+    """Clear employee-service Redis leave caches so Portal reflects mobile changes immediately."""
+    emp_clean = employee_id.strip().upper()
+    keys = [
+        f"leave:{emp_clean}",
+        f"emp_service:leave_history:{emp_clean}",
+    ]
+    if manager_id:
+        keys.append(f"emp_service:manager_pending_leaves:{manager_id.strip().upper()}")
+
+    payload = json.dumps({"keys": keys, "db": _REDIS_EMPLOYEE_DB}).encode("utf-8")
+    req = urllib.request.Request(
+        url=f"{_REDIS_SERVICE_URL}/redis/delete",
+        data=payload,
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=1.5) as resp:
+            raw = resp.read().decode("utf-8")
+            logger.info("Portal Redis leave cache invalidated for %s: %s", emp_clean, raw)
+            return True
+    except Exception as exc:
+        logger.warning("Portal Redis leave cache invalidation skipped (%s): %s", emp_clean, exc)
+        return False
+
+
+def _send_leave_emails_async(
+    *,
+    employee_id: str,
+    employee_name: str,
+    employee_email: str,
+    manager_email: str,
+    leave_id: str,
+    leave_type: str,
+    start_date: str,
+    end_date: str,
+    total_days: float,
+    reason: str,
+) -> None:
+    """Send leave confirmation email to employee and approval request to manager/admin."""
+    def _worker() -> None:
+        try:
+            ses = _ses_client()
+            sender = _SES_SENDER_EMAIL
+            days_label = f"{int(total_days) if total_days == int(total_days) else total_days} day(s)"
+            common_rows = (
+                _email_row_html("📋", "Leave Type", leave_type or "Casual")
+                + _email_row_html("📅", "From", start_date)
+                + _email_row_html("📅", "To", end_date)
+                + _email_row_html("⏱️", "Duration", days_label)
+                + _email_row_html("📝", "Reason", reason or "—")
+            )
+
+            if employee_email:
+                emp_rows = (
+                    _email_row_html("🔖", "Leave ID", leave_id or "—")
+                    + common_rows
+                    + _email_row_html("📊", "Status", "Pending — awaiting manager approval")
+                )
+                emp_html = _email_shell_html(
+                    icon="📅",
+                    heading="Leave Application Received",
+                    subheading="Your leave request has been submitted from the ChakoraHub mobile app",
+                    rows_html=emp_rows,
+                    footer_note="You will be notified once your manager reviews the request. ",
+                )
+                emp_text = (
+                    f"Hi {employee_name},\n\n"
+                    f"Your leave application has been submitted.\n\n"
+                    f"Leave ID  : {leave_id}\n"
+                    f"Type      : {leave_type}\n"
+                    f"From      : {start_date}  To: {end_date} ({days_label})\n"
+                    f"Reason    : {reason or '—'}\n"
+                    f"Status    : Pending\n\n"
+                    f"Regards,\nChakoraHub Team"
+                )
+                ses.send_email(
+                    Source=sender,
+                    Destination={"ToAddresses": [employee_email]},
+                    Message={
+                        "Subject": {"Data": f"Leave Application Submitted – {leave_type} ({start_date} to {end_date})"},
+                        "Body": {"Html": {"Data": emp_html}, "Text": {"Data": emp_text}},
+                    },
+                )
+                logger.info("Leave confirmation email sent to employee %s (%s)", employee_id, employee_email)
+
+            approver_email = manager_email or _ADMIN_EMAIL
+            if approver_email:
+                approve_token = _sign_leave_token(leave_id, "approve") if leave_id else ""
+                reject_token = _sign_leave_token(leave_id, "reject") if leave_id else ""
+                action_base = f"{_PUBLIC_APP_URL}/manager/leave-action"
+                action_html = ""
+                if leave_id:
+                    action_html = f"""
+                    <div style="margin-top:24px;text-align:center;">
+                      <a href="{action_base}?token={approve_token}"
+                         style="display:inline-block;padding:12px 28px;background:#22c55e;color:#fff;font-weight:700;font-size:14px;border-radius:8px;text-decoration:none;margin-right:12px;">
+                        ✅ Approve
+                      </a>
+                      <a href="{action_base}?token={reject_token}"
+                         style="display:inline-block;padding:12px 28px;background:#ef4444;color:#fff;font-weight:700;font-size:14px;border-radius:8px;text-decoration:none;">
+                        ❌ Reject
+                      </a>
+                    </div>"""
+                mgr_rows = (
+                    _email_row_html("👤", "Employee", f"{employee_name} ({employee_id})")
+                    + common_rows
+                )
+                mgr_html = _email_shell_html(
+                    icon="📋",
+                    heading="Leave Request",
+                    subheading=f"New Leave Request from {employee_name}",
+                    rows_html=mgr_rows,
+                    action_html=action_html,
+                )
+                mgr_text = (
+                    f"Leave Request from {employee_name} ({employee_id})\n"
+                    f"Type: {leave_type}  From: {start_date}  To: {end_date} ({days_label})\n"
+                    f"Reason: {reason or '—'}\n\n"
+                    f"Approve: {action_base}?token={approve_token}\n"
+                    f"Reject:  {action_base}?token={reject_token}\n"
+                )
+                ses.send_email(
+                    Source=sender,
+                    Destination={"ToAddresses": [approver_email]},
+                    Message={
+                        "Subject": {"Data": f"Leave Request from {employee_name} ({leave_type})"},
+                        "Body": {"Html": {"Data": mgr_html}, "Text": {"Data": mgr_text}},
+                    },
+                )
+                logger.info("Leave approval email sent to %s for leave %s", approver_email, leave_id)
+        except Exception as exc:
+            logger.warning("Leave email send failed (non-fatal) for %s leave %s: %s", employee_id, leave_id, exc)
+
+    threading.Thread(target=_worker, daemon=True).start()
+
+
 def get_employee_timesheet(employee_id: str) -> list[dict]:
     prefix = get_schema_prefix()
     emp_id = employee_id.strip().upper()
     conn = get_connection()
     try:
         with conn.cursor() as cur:
+            leave_map = _get_leave_date_map(cur, prefix, emp_id)
             cur.execute(
                 f"""
                 SELECT WORK_DATE, LOGIN_TIME, LOGOUT_TIME, NOTES
@@ -928,15 +1461,47 @@ def get_employee_timesheet(employee_id: str) -> list[dict]:
                 """,
                 {"emp_id": emp_id},
             )
-            return [
-                {
-                    "date": _format_date(r[0]),
-                    "login_time": _to_str(r[1]),
-                    "logout_time": _to_str(r[2]),
-                    "notes": _to_str(r[3]),
-                }
-                for r in cur.fetchall()
-            ]
+            entries: list[dict] = []
+            seen_dates: set[str] = set()
+            for r in cur.fetchall():
+                d_str = _format_date(r[0])
+                if not d_str:
+                    continue
+                seen_dates.add(d_str)
+                linfo = leave_map.get(d_str)
+                note_val = _to_str(r[3])
+                if linfo and not note_val:
+                    note_val = _build_leave_note(linfo)
+                entries.append(
+                    {
+                        "date": d_str,
+                        "login_time": _to_str(r[1]),
+                        "logout_time": _to_str(r[2]),
+                        "notes": note_val,
+                        "leave_status": linfo["leave_status"] if linfo else None,
+                        "leave_type": linfo["leave_type"] if linfo else None,
+                        "leave_id": linfo["leave_id"] if linfo else None,
+                        "is_on_leave": bool(linfo),
+                    }
+                )
+
+            for d_str, linfo in leave_map.items():
+                if d_str not in seen_dates:
+                    entries.append(
+                        {
+                            "date": d_str,
+                            "login_time": "",
+                            "logout_time": "",
+                            "notes": _build_leave_note(linfo),
+                            "leave_status": linfo["leave_status"],
+                            "leave_type": linfo["leave_type"],
+                            "leave_id": linfo["leave_id"],
+                            "is_on_leave": True,
+                        }
+                    )
+
+            entries.sort(key=lambda item: item.get("date") or "", reverse=True)
+            return entries
     finally:
         conn.close()
 
@@ -947,6 +1512,8 @@ def get_employee_timesheet_by_date(employee_id: str, work_date: str) -> Optional
     conn = get_connection()
     try:
         with conn.cursor() as cur:
+            leave_map = _get_leave_date_map(cur, prefix, emp_id, target_date=work_date)
+            linfo = leave_map.get(work_date)
             cur.execute(
                 f"""
                 SELECT WORK_DATE, LOGIN_TIME, LOGOUT_TIME, NOTES
@@ -959,12 +1526,30 @@ def get_employee_timesheet_by_date(employee_id: str, work_date: str) -> Optional
             )
             r = cur.fetchone()
             if not r:
+                if linfo:
+                    return {
+                        "date": work_date,
+                        "login_time": "",
+                        "logout_time": "",
+                        "notes": _build_leave_note(linfo),
+                        "leave_status": linfo["leave_status"],
+                        "leave_type": linfo["leave_type"],
+                        "leave_id": linfo["leave_id"],
+                        "is_on_leave": True,
+                    }
                 return None
+            note_val = _to_str(r[3])
+            if linfo and not note_val:
+                note_val = _build_leave_note(linfo)
             return {
                 "date": _format_date(r[0]),
                 "login_time": _to_str(r[1]),
                 "logout_time": _to_str(r[2]),
-                "notes": _to_str(r[3]),
+                "notes": note_val,
+                "leave_status": linfo["leave_status"] if linfo else None,
+                "leave_type": linfo["leave_type"] if linfo else None,
+                "leave_id": linfo["leave_id"] if linfo else None,
+                "is_on_leave": bool(linfo),
             }
     finally:
         conn.close()
@@ -995,6 +1580,13 @@ def save_employee_timesheet(employee_id: str, data: dict) -> dict:
     conn = get_connection()
     try:
         with conn.cursor() as cur:
+            leave_map = _get_leave_date_map(cur, prefix, emp_id, target_date=work_date)
+            linfo = leave_map.get(work_date)
+            if linfo and linfo.get("leave_status", "").strip().lower() == "approved":
+                raise ValueError(
+                    f"Cannot save timesheet for {work_date}: you have an Approved {linfo.get('leave_type', 'Leave')} leave on this date."
+                )
+
             cur.execute(
                 f"""
                 SELECT COUNT(*)
@@ -1209,11 +1801,27 @@ def apply_employee_leave(employee_id: str, data: dict) -> dict:
                     "reason": reason,
                 },
             )
+            contacts = _resolve_employee_and_manager_contacts(cur, prefix, emp_id)
         conn.commit()
+        cache_cleared = _invalidate_portal_leave_cache(emp_id, contacts.get("manager_id", ""))
+        _send_leave_emails_async(
+            employee_id=emp_id,
+            employee_name=contacts["employee_name"],
+            employee_email=contacts["employee_email"],
+            manager_email=contacts["manager_email"],
+            leave_id=next_id,
+            leave_type=leave_type,
+            start_date=start_date,
+            end_date=end_date,
+            total_days=total_days,
+            reason=reason,
+        )
         return {
             "success": True,
             "message": "Leave application submitted successfully",
             "leave_id": next_id,
+            "portal_cache_invalidated": cache_cleared,
+            "email_queued": bool(contacts["employee_email"] or contacts["manager_email"] or _ADMIN_EMAIL),
         }
     finally:
         conn.close()
@@ -1591,6 +2199,29 @@ def get_my_profile(employee_id: str = Depends(get_current_employee_id)) -> Dict[
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f"Failed to fetch profile: {str(exc)}",
+        ) from exc
+
+
+@employee_router.post("/profile/me")
+@employee_router.put("/profile/me")
+@employee_router.post("/profile/update")
+def update_my_profile(
+    data: ProfileUpdateRequest,
+    employee_id: str = Depends(get_current_employee_id),
+) -> Dict[str, Any]:
+    try:
+        updated = update_employee_profile(employee_id, data.model_dump())
+        return {
+            "success": True,
+            "message": "Profile updated successfully",
+            "profile": updated,
+        }
+    except ValueError as ve:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(ve)) from ve
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to update profile: {str(exc)}",
         ) from exc
 
 

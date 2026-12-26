@@ -34,6 +34,9 @@ class TimesheetEntry {
   TimeOfDay? loginTime;
   TimeOfDay? logoutTime;
   String notes;
+  String? leaveStatus;
+  String? leaveType;
+  String? leaveId;
 
   TimesheetEntry({
     required this.date,
@@ -41,7 +44,14 @@ class TimesheetEntry {
     this.loginTime,
     this.logoutTime,
     this.notes = '',
+    this.leaveStatus,
+    this.leaveType,
+    this.leaveId,
   });
+
+  bool get isOnLeave => (leaveStatus ?? '').trim().isNotEmpty;
+  bool get isApprovedLeave =>
+      (leaveStatus ?? '').trim().toLowerCase() == 'approved';
 
   String getDuration() {
     if (loginTime == null || logoutTime == null) return '--';
@@ -152,6 +162,9 @@ class _TimesheetScreenState extends State<TimesheetScreen> {
       final loginStr = (log['login_time'] ?? '').toString();
       final logoutStr = (log['logout_time'] ?? '').toString();
       final notesStr = (log['notes'] ?? '').toString();
+      final leaveStatusStr = (log['leave_status'] ?? '').toString().trim();
+      final leaveTypeStr = (log['leave_type'] ?? '').toString().trim();
+      final leaveIdStr = (log['leave_id'] ?? '').toString().trim();
 
       final idx = entries.indexWhere((e) => e.date == dateStr);
       if (idx != -1) {
@@ -168,6 +181,11 @@ class _TimesheetScreenState extends State<TimesheetScreen> {
             hour: int.tryParse(parts[0]) ?? 0,
             minute: int.tryParse(parts[1]) ?? 0,
           );
+        }
+        if (leaveStatusStr.isNotEmpty) {
+          entries[idx].leaveStatus = leaveStatusStr;
+          entries[idx].leaveType = leaveTypeStr.isNotEmpty ? leaveTypeStr : 'Leave';
+          entries[idx].leaveId = leaveIdStr.isNotEmpty ? leaveIdStr : null;
         }
         if (notesStr.isNotEmpty) {
           entries[idx].notes = notesStr;
@@ -757,18 +775,28 @@ class _TimesheetScreenState extends State<TimesheetScreen> {
     required VoidCallback onNotesChanged,
   }) {
     final isLocked = status == 'LOCKED';
+    final isLeaveLocked = entry.isApprovedLeave;
+    final canEdit = isToday && !isLocked && !isFuture && !isLeaveLocked;
     final statusColor = isLocked
         ? AppColors.danger
-        : status == 'TODAY'
-            ? AppColors.teal
-            : AppColors.warning;
+        : isLeaveLocked
+            ? AppColors.success
+            : entry.isOnLeave
+                ? AppColors.warning
+                : status == 'TODAY'
+                    ? AppColors.teal
+                    : AppColors.warning;
 
     return Container(
       decoration: BoxDecoration(
         color: AppColors.background,
         borderRadius: BorderRadius.circular(8),
         border: Border.all(
-          color: isLocked ? const Color(0xFFFCA5A5) : AppColors.border,
+          color: isLocked
+              ? const Color(0xFFFCA5A5)
+              : entry.isOnLeave
+                  ? (isLeaveLocked ? const Color(0xFF86EFAC) : const Color(0xFFFCD34D))
+                  : AppColors.border,
         ),
       ),
       padding: const EdgeInsets.all(16),
@@ -868,6 +896,44 @@ class _TimesheetScreenState extends State<TimesheetScreen> {
             const SizedBox(height: 12),
           ],
           
+          // Leave link notice (Approved / Pending leave on this date)
+          if (entry.isOnLeave) ...[
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+              decoration: BoxDecoration(
+                color: isLeaveLocked ? const Color(0xFFF0FDF4) : const Color(0xFFFFFBEB),
+                borderRadius: BorderRadius.circular(6),
+                border: Border.all(
+                  color: isLeaveLocked ? const Color(0xFF86EFAC) : const Color(0xFFFCD34D),
+                ),
+              ),
+              child: Row(
+                children: [
+                  Icon(
+                    isLeaveLocked ? Icons.event_available_rounded : Icons.event_note_rounded,
+                    size: 15,
+                    color: isLeaveLocked ? AppColors.success : AppColors.warning,
+                  ),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text(
+                      isLeaveLocked
+                          ? 'On Approved ${entry.leaveType ?? "Leave"} Leave — timesheet entry is locked.'
+                          : '${entry.leaveType ?? "Leave"} Leave (${entry.leaveStatus}) applied on this date.',
+                      style: TextStyle(
+                        fontSize: 11,
+                        color: isLeaveLocked ? const Color(0xFF15803D) : const Color(0xFFB45309),
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 12),
+          ],
+
           // Login/Logout Row
           Row(
             children: [
@@ -875,7 +941,7 @@ class _TimesheetScreenState extends State<TimesheetScreen> {
                 child: _buildTimeField(
                   label: 'CHECK IN',
                   time: entry.loginTime,
-                  isDisabled: isLocked || isFuture,
+                  isDisabled: isLocked || isFuture || isLeaveLocked,
                   onChanged: (time) {
                     entry.loginTime = time;
                     onLoginChanged();
@@ -887,7 +953,7 @@ class _TimesheetScreenState extends State<TimesheetScreen> {
                 child: _buildTimeField(
                   label: 'CHECK OUT',
                   time: entry.logoutTime,
-                  isDisabled: isLocked || isFuture,
+                  isDisabled: isLocked || isFuture || isLeaveLocked,
                   onChanged: (time) {
                     entry.logoutTime = time;
                     onLogoutChanged();
@@ -930,14 +996,18 @@ class _TimesheetScreenState extends State<TimesheetScreen> {
           TextFormField(
             key: ValueKey('${entry.date}_$_loadVersion'),
             initialValue: entry.notes,
-            enabled: isToday && !isLocked && !isFuture,
+            enabled: canEdit,
             maxLines: 2,
             onChanged: (value) {
               entry.notes = value;
               onNotesChanged();
             },
             decoration: InputDecoration(
-              hintText: isLocked ? 'Past date locked' : 'Enter note',
+              hintText: isLocked
+                  ? 'Past date locked'
+                  : isLeaveLocked
+                      ? 'Approved leave — locked'
+                      : 'Enter note',
               hintStyle: const TextStyle(color: AppColors.gray),
               border: OutlineInputBorder(
                 borderRadius: BorderRadius.circular(6),
@@ -955,7 +1025,7 @@ class _TimesheetScreenState extends State<TimesheetScreen> {
             ),
           ),
 
-          if (isToday && !isLocked && !isFuture) ...[
+          if (canEdit) ...[
             const SizedBox(height: 12),
             Row(
               children: [

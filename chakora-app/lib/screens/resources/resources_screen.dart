@@ -13,6 +13,7 @@ import '../hierarchy/hierarchy_screen.dart' hide EmployeeProfileCard;
 import '../id_card/id_card_screen.dart';
 import '../appraisal/appraisal_screen.dart';
 import '../../services/login_service.dart';
+import '../../services/employee_api_service.dart';
 
 // ============================================================================
 // MODEL
@@ -67,14 +68,37 @@ class _ResourcesScreenState extends State<ResourcesScreen> {
 
   Future<void> _loadEmployee() async {
     final session = await LoginService().getSession();
-    if (session != null && mounted) {
+    final profile = await EmployeeApiService().getProfile();
+    if (!mounted) return;
+
+    final empId = (profile?['employee_id'] ?? session?.employeeId ?? '').toString();
+    final empName = (profile?['full_name'] ?? session?.employeeName ?? 'Employee').toString();
+    final desig = (profile?['designation'] ?? session?.designation ?? '').toString();
+    final dept = (profile?['department'] ?? session?.department ?? '').toString();
+    final email = (profile?['email'] ?? '').toString();
+    final rawPic = profile?['profile_pic']?.toString().trim();
+    String? picUrl;
+    if (rawPic != null && rawPic.isNotEmpty) {
+      if (rawPic.startsWith('http://') || rawPic.startsWith('https://')) {
+        picUrl = rawPic;
+      } else if (rawPic.startsWith('/')) {
+        picUrl = '$kApiBaseUrl$rawPic';
+      } else {
+        picUrl = '$kApiBaseUrl/static/$rawPic';
+      }
+    }
+
+    if (session != null || profile != null) {
       setState(() {
         _employee = EmployeeResourceModel(
-          employeeId: session.employeeId,
-          employeeName: session.employeeName,
-          designation: session.designation.isNotEmpty ? session.designation : 'Developer',
-          department: session.department.isNotEmpty ? session.department : 'DEVELOPMENT',
-          email: '${session.employeeId.toLowerCase()}@chakorahub.com',
+          employeeId: empId,
+          employeeName: empName.isNotEmpty ? empName : 'Employee',
+          profileImage: picUrl,
+          designation: desig.isNotEmpty ? desig : 'Developer',
+          department: dept.isNotEmpty ? dept : 'DEVELOPMENT',
+          email: email.isNotEmpty
+              ? email
+              : (empId.isNotEmpty ? '${empId.toLowerCase()}@chakorahub.com' : ''),
           status: 'Active',
         );
       });

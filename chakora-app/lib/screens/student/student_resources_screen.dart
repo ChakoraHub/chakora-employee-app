@@ -20,8 +20,8 @@ class ResourceApiConfig {
   static final String homeServiceUrl  = AppConfig.homeservice; 
   static final String studentService  = AppConfig.studentservice;
 
-  // Endpoint paths matching your FastAPI/Flask routes
-  static final String offersEndpoint        = '$homeServiceUrl/offers_page';
+  // Endpoint paths matching your FastAPI routes
+  static final String offersEndpoint        = '$studentService/api/student/dashboard-resources';
   static final String enquiryEndpoint       = '$homeServiceUrl/home/enquiry';
   static final String calendarEndpoint      = '$homeServiceUrl/calendar';
   static final String loginEndpoint         = '$homeServiceUrl/home/login';
@@ -37,10 +37,10 @@ class ResourceApiConfig {
 //  THEME
 // ─────────────────────────────────────────────────────────────
 class AppTheme {
-  static const Color primary       = Color(0xFF1A237E);   // deep indigo
-  static const Color primaryLight  = Color(0xFF3949AB);
-  static const Color accent        = Color(0xFFFF6F00);   // amber-orange
-  static const Color surface       = Color(0xFFF5F7FF);
+  static const Color primary       = Color(0xFF0078D7);   // ChakoraHub website blue
+  static const Color primaryLight  = Color(0xFF667EEA);
+  static const Color accent        = Color(0xFF6C5CE7);   // ChakoraHub accent purple
+  static const Color surface       = Color(0xFFF5F6FA);
   static const Color cardBg        = Colors.white;
   static const Color textPrimary   = Color(0xFF1C1F35);
   static const Color textSecondary = Color(0xFF6B7280);
@@ -792,8 +792,27 @@ class _OffersTabState extends State<OffersTab> {
         _loading = false;
         if (res['success'] != false) {
           final raw = res['offers'] ?? res['data'] ?? [];
-          _offers = List<Map<String, dynamic>>.from(
-            (raw as List).map((e) => Map<String, dynamic>.from(e as Map)));
+          if (raw is List) {
+            _offers = List<Map<String, dynamic>>.from(
+              raw.map((e) => Map<String, dynamic>.from(e as Map)));
+          } else if (raw is Map) {
+            final parsed = <Map<String, dynamic>>[];
+            raw.forEach((courseName, info) {
+              final infoMap = info is Map
+                  ? Map<String, dynamic>.from(info)
+                  : <String, dynamic>{};
+              parsed.add({
+                'course_name': courseName.toString(),
+                'course_fee': infoMap['original_fee'] ?? infoMap['course_fee'] ?? 0,
+                'discount_percentage':
+                    infoMap['discount_percentage'] ?? infoMap['discount'] ?? 0,
+                'is_active': true,
+              });
+            });
+            _offers = parsed;
+          } else {
+            _offers = [];
+          }
         } else {
           _error = res['message'] ?? 'Failed to load offers';
         }

@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:image_picker/image_picker.dart';
 import 'package:intl/intl.dart';
 import '../../services/employee_api_service.dart';
 
@@ -23,11 +24,14 @@ class _PersonalDetailsScreenState extends State<PersonalDetailsScreen> {
   DateTime? _selectedDate;
   bool _isLoading = false;
   bool _isSaving = false;
+  bool _isUploadingPhoto = false;
   bool _hasLoadedProfile = false;
   String? _loadError;
   String _department = '';
   String _designation = '';
   String _employeeId = '';
+  String? _profilePhotoUrl;
+  final ImagePicker _imagePicker = ImagePicker();
 
   @override
   void initState() {
@@ -49,7 +53,126 @@ class _PersonalDetailsScreenState extends State<PersonalDetailsScreen> {
     _department = (profile['department'] ?? '').toString();
     _designation = (profile['designation'] ?? '').toString();
     _employeeId = (profile['employee_id'] ?? '').toString();
+    _profilePhotoUrl = EmployeeApiService.resolvePhotoUrl(profile['profile_pic']);
     _hasLoadedProfile = true;
+  }
+
+  Future<void> _pickAndUploadPhoto(ImageSource source) async {
+    try {
+      final XFile? picked = await _imagePicker.pickImage(
+        source: source,
+        maxWidth: 1024,
+        maxHeight: 1024,
+        imageQuality: 85,
+      );
+      if (picked == null || !mounted) return;
+      setState(() => _isUploadingPhoto = true);
+      final res = await EmployeeApiService().uploadProfilePhoto(picked);
+      if (!mounted) return;
+      setState(() => _isUploadingPhoto = false);
+
+      if (res.isSuccess && res.data != null) {
+        final rawPic = res.data!['profile_pic'] ?? res.data!['photo_url'];
+        setState(() {
+          _profilePhotoUrl = EmployeeApiService.resolvePhotoUrl(rawPic);
+        });
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(res.message.isNotEmpty ? res.message : 'Profile photo uploaded!'),
+            backgroundColor: Colors.green,
+          ),
+        );
+      } else {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(res.message.isNotEmpty ? res.message : 'Photo upload failed.'),
+            backgroundColor: Colors.red,
+          ),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() => _isUploadingPhoto = false);
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Unable to pick/upload photo: $e'),
+            backgroundColor: Colors.red,
+          ),
+        );
+      }
+    }
+  }
+
+  Future<void> _removePhoto() async {
+    setState(() => _isUploadingPhoto = true);
+    final res = await EmployeeApiService().deleteProfilePhoto();
+    if (!mounted) return;
+    setState(() => _isUploadingPhoto = false);
+    if (res.isSuccess) {
+      setState(() => _profilePhotoUrl = null);
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Profile photo removed.'),
+          backgroundColor: Color(0xFF0078D4),
+        ),
+      );
+    } else {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(res.message.isNotEmpty ? res.message : 'Failed to remove photo.'),
+          backgroundColor: Colors.red,
+        ),
+      );
+    }
+  }
+
+  void _showPhotoUploadSheet() {
+    showModalBottomSheet(
+      context: context,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
+      ),
+      builder: (ctx) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const SizedBox(height: 8),
+            const ListTile(
+              title: Text(
+                'Update Profile Photo',
+                style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
+              ),
+            ),
+            ListTile(
+              leading: const Icon(Icons.photo_library_outlined, color: Color(0xFF0078D4)),
+              title: const Text('Upload from Gallery'),
+              onTap: () {
+                Navigator.pop(ctx);
+                _pickAndUploadPhoto(ImageSource.gallery);
+              },
+            ),
+            ListTile(
+              leading: const Icon(Icons.camera_alt_outlined, color: Color(0xFF0078D4)),
+              title: const Text('Take a Photo'),
+              onTap: () {
+                Navigator.pop(ctx);
+                _pickAndUploadPhoto(ImageSource.camera);
+              },
+            ),
+            if (_profilePhotoUrl != null && _profilePhotoUrl!.isNotEmpty)
+              ListTile(
+                leading: const Icon(Icons.delete_outline, color: Colors.red),
+                title: const Text('Remove Photo', style: TextStyle(color: Colors.red)),
+                onTap: () {
+                  Navigator.pop(ctx);
+                  _removePhoto();
+                },
+              ),
+            const SizedBox(height: 8),
+          ],
+        ),
+      ),
+    );
   }
 
   Future<void> _loadProfile({bool forceRefresh = false}) async {
@@ -333,7 +456,76 @@ class _PersonalDetailsScreenState extends State<PersonalDetailsScreen> {
                           textAlign: TextAlign.center,
                         ),
                       ],
-                      const SizedBox(height: 30),
+                      const SizedBox(height: 20),
+                      // Profile Photo + Upload Button
+                      Center(
+                        child: Column(
+                          children: [
+                            Stack(
+                              children: [
+                                CircleAvatar(
+                                  radius: 44,
+                                  backgroundColor: const Color(0xFFE0ECFF),
+                                  backgroundImage: (_profilePhotoUrl != null &&
+                                          _profilePhotoUrl!.isNotEmpty)
+                                      ? NetworkImage(_profilePhotoUrl!)
+                                      : null,
+                                  child: _isUploadingPhoto
+                                      ? const CircularProgressIndicator(strokeWidth: 2.5)
+                                      : (_profilePhotoUrl == null ||
+                                              _profilePhotoUrl!.isEmpty)
+                                          ? Text(
+                                              _firstNameController.text.trim().isNotEmpty
+                                                  ? _firstNameController.text.trim()[0].toUpperCase()
+                                                  : (_employeeId.isNotEmpty ? _employeeId[0] : 'E'),
+                                              style: const TextStyle(
+                                                fontSize: 28,
+                                                fontWeight: FontWeight.bold,
+                                                color: Color(0xFF0078D4),
+                                              ),
+                                            )
+                                          : null,
+                                ),
+                                Positioned(
+                                  bottom: 0,
+                                  right: 0,
+                                  child: InkWell(
+                                    onTap: _isUploadingPhoto ? null : _showPhotoUploadSheet,
+                                    borderRadius: BorderRadius.circular(16),
+                                    child: Container(
+                                      padding: const EdgeInsets.all(6),
+                                      decoration: BoxDecoration(
+                                        color: const Color(0xFF0078D4),
+                                        shape: BoxShape.circle,
+                                        border: Border.all(color: Colors.white, width: 2),
+                                      ),
+                                      child: const Icon(
+                                        Icons.camera_alt_rounded,
+                                        size: 16,
+                                        color: Colors.white,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: 10),
+                            OutlinedButton.icon(
+                              onPressed: _isUploadingPhoto ? null : _showPhotoUploadSheet,
+                              icon: const Icon(Icons.upload_rounded, size: 18),
+                              label: Text(_isUploadingPhoto ? 'Uploading...' : 'Upload Photo'),
+                              style: OutlinedButton.styleFrom(
+                                foregroundColor: const Color(0xFF0078D4),
+                                side: const BorderSide(color: Color(0xFF0078D4)),
+                                shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(6),
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(height: 24),
 
                       // Form
                       Form(

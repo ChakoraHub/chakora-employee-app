@@ -36,10 +36,10 @@ class AppConfig {
   // Blogger-service base URL (live EC2 blogger-service on port 7500)
   static const String bloggerBaseUrl = cfg.AppConfig.bloggerservice;
 
-  // ── Brand colours ──────────────────────────────────────────
-  static const Color primary     = Color(0xFF6366F1);
-  static const Color primaryDark = Color(0xFF4338CA);
-  static const Color secondary   = Color(0xFF8B5CF6);   // FIX #3 — was missing
+  // ── Brand colours (aligned with ChakoraHub Website & Employee Portal) ─────
+  static const Color primary     = Color(0xFF0078D7);
+  static const Color primaryDark = Color(0xFF005A9E);
+  static const Color secondary   = Color(0xFF667EEA);   // FIX #3 — was missing
   static const Color success     = Color(0xFF10B981);   // FIX #3 — was missing
   static const Color dark        = Color(0xFF111827);   // FIX #3 — was missing
   static const Color gray50      = Color(0xFFF9FAFB);

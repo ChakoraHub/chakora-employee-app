@@ -13,16 +13,16 @@ import 'package:http/http.dart' as http;
 import '../../config/app_config.dart';
 
 class C {
-  static const brand      = Color(0xFF4F46E5);
-  static const brandLight = Color(0xFF818CF8);
-  static const brandDark  = Color(0xFF3730A3);
-  static const accent     = Color(0xFF06B6D4);
+  static const brand      = Color(0xFF0078D7);
+  static const brandLight = Color(0xFF667EEA);
+  static const brandDark  = Color(0xFF005A9E);
+  static const accent     = Color(0xFF6C5CE7);
   static const success    = Color(0xFF10B981);
   static const warning    = Color(0xFFF59E0B);
   static const danger     = Color(0xFFEF4444);
-  static const bg         = Color(0xFFF0F2F9);
+  static const bg         = Color(0xFFF5F6FA);
   static const surface    = Color(0xFFFFFFFF);
-  static const surface2   = Color(0xFFF8F9FF);
+  static const surface2   = Color(0xFFF8F9FA);
   static const border     = Color(0xFFE4E6F0);
   static const textPri    = Color(0xFF111827);
   static const textSec    = Color(0xFF6B7280);
@@ -33,12 +33,12 @@ class Api {
   // Points to student-service
   static const String kBaseUrl = AppConfig.studentservice;
 
-  static Uri get reports => Uri.parse('$kBaseUrl/api/student/reports');
-  static Uri get lookup => Uri.parse('$kBaseUrl/api/student/lookup');
-  
-  // Endpoint for generating the PDF certificate from Snowflake data
-  static Uri certificate(String regId) => 
-      Uri.parse('$kBaseUrl/api/student/certificate/$regId');
+  static Uri get reports => Uri.parse('$kBaseUrl/api/student/report/students');
+  static Uri get lookup => Uri.parse('$kBaseUrl/student-lookup');
+
+  // Endpoint for generating the PDF certificate from student-service
+  static Uri certificate(String regId) =>
+      Uri.parse('$kBaseUrl/api/student/report/certificate');
 }
 
 Future<Map<String, dynamic>> _apiGet(String path) async {
@@ -66,13 +66,13 @@ Future<Map<String, dynamic>> _apiPost(
   }
 }
 
-// Fetch full student list (admin endpoint via Flask proxy)
+// Fetch full student list (student-service report endpoint)
 Future<Map<String, dynamic>> fetchStudents() =>
-    _apiGet('/api/admin/students');
+    _apiGet('/api/student/report/students');
 
 // Fetch single student by registration ID for certificate
 Future<Map<String, dynamic>> fetchStudentByRegId(String regId) =>
-    _apiPost('/api/admin/student-report', {'reg_id': regId});
+    _apiPost('/api/student/report/certificate', {'reg_id': regId});
 
 // ── App Root ─────────────────────────────────────────────────
 class StudentReportApp extends StatelessWidget {

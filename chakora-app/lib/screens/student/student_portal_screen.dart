@@ -8,7 +8,7 @@ import '../../services/login_service.dart';
 // ─────────────────────────────────────────────
 // CONFIGURATION
 // ─────────────────────────────────────────────
-final String kBaseUrl = AppConfig.proxyServer;
+final String kBaseUrl = AppConfig.studentservice;
 
 // ─── COLORS (matches ChakoraHub Website & Employee Portal theme) ─────────────
 const Color kPrimary = Color(0xFF0078D7);
@@ -2672,7 +2672,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
     try {
       final res = await http
           .get(
-            Uri.parse('${AppConfig.proxyServer}/api/student/dashboard-data'),
+            Uri.parse('${AppConfig.studentservice}/api/student/dashboard'),
             headers: {'Accept': 'application/json'},
           )
           .timeout(const Duration(seconds: 8));

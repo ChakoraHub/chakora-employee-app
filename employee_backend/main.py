@@ -14,6 +14,7 @@ import logging
 import os
 import pathlib
 import threading
+import time
 from typing import Any, Dict, Optional
 import urllib.request
 
@@ -23,7 +24,7 @@ try:
 except ImportError:
     boto3 = None
 from dotenv import load_dotenv
-from fastapi import APIRouter, Depends, FastAPI, HTTPException, Query, status
+from fastapi import APIRouter, Depends, FastAPI, File, HTTPException, Query, UploadFile, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from fastapi.staticfiles import StaticFiles
@@ -322,6 +323,10 @@ class ProfileUpdateRequest(BaseModel):
     gender: Optional[str] = None
     emergency_contact_name: Optional[str] = None
     emergency_contact_phone: Optional[str] = None
+
+
+class ProfilePhotoUrlRequest(BaseModel):
+    photo_url: str = ""
 
 
 # ---------------------------------------------------------------------------
@@ -749,7 +754,7 @@ def get_employee_profile(employee_id: str) -> dict:
                     r.GENDER,
                     r.EMERGENCY_CONTACT_NAME,
                     r.EMERGENCY_CONTACT_PHONE,
-                    p.PROFILE_PIC
+                    COALESCE(p.PROFILE_PIC, p.PHOTO_URL)
                 FROM {prefix}EMPLOYEE_REGISTRATIONS r
                 LEFT JOIN {prefix}EMP_NRM_PERSONAL p
                     ON UPPER(p.EMPLOYEE_ID) = UPPER(r.EMPLOYEE_ID)
@@ -901,6 +906,73 @@ def update_employee_profile(employee_id: str, data: dict) -> dict:
                 """,
                 {"full_name": full_name, "email": email, "emp_id": emp_id},
             )
+        conn.commit()
+    finally:
+        conn.close()
+
+    return get_employee_profile(emp_id)
+
+
+def update_employee_photo(employee_id: str, photo_value: Optional[str]) -> dict:
+    """Persist employee profile/ID card photo path or URL into EMP_NRM_PERSONAL."""
+    prefix = get_schema_prefix()
+    emp_id = employee_id.strip().upper()
+    clean_val = photo_value.strip() if photo_value else None
+
+    conn = get_connection()
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                f"""
+                SELECT COUNT(*)
+                FROM {prefix}EMP_NRM_PERSONAL
+                WHERE UPPER(EMPLOYEE_ID) = :emp_id
+                """,
+                {"emp_id": emp_id},
+            )
+            exists = cur.fetchone()[0] > 0
+
+            if exists:
+                cur.execute(
+                    f"""
+                    UPDATE {prefix}EMP_NRM_PERSONAL
+                    SET PROFILE_PIC = :pic,
+                        PHOTO_URL = :pic
+                    WHERE UPPER(EMPLOYEE_ID) = :emp_id
+                    """,
+                    {"pic": clean_val, "emp_id": emp_id},
+                )
+            else:
+                cur.execute(
+                    f"""
+                    SELECT FIRST_NAME, LAST_NAME, EMAIL, PHONE
+                    FROM {prefix}EMPLOYEE_REGISTRATIONS
+                    WHERE UPPER(EMPLOYEE_ID) = :emp_id
+                    FETCH FIRST 1 ROWS ONLY
+                    """,
+                    {"emp_id": emp_id},
+                )
+                reg = cur.fetchone()
+                fname = _to_str(reg[0]) if reg else emp_id
+                lname = _to_str(reg[1]) if reg else ""
+                email = _to_str(reg[2]) if reg else ""
+                phone = _to_str(reg[3]) if reg else ""
+                cur.execute(
+                    f"""
+                    INSERT INTO {prefix}EMP_NRM_PERSONAL
+                        (EMPLOYEE_ID, FIRST_NAME, LAST_NAME, EMAIL, PHONE, PROFILE_PIC, PHOTO_URL, EFFECTIVE_FROM, IS_CURRENT, VERSION_NO, ACTIVE_FLAG)
+                    VALUES
+                        (:emp_id, :fname, :lname, :email, :phone, :pic, :pic, SYSTIMESTAMP, 1, 1, 'Y')
+                    """,
+                    {
+                        "emp_id": emp_id,
+                        "fname": fname,
+                        "lname": lname,
+                        "email": email,
+                        "phone": phone,
+                        "pic": clean_val,
+                    },
+                )
         conn.commit()
     finally:
         conn.close()
@@ -2222,6 +2294,111 @@ def update_my_profile(
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f"Failed to update profile: {str(exc)}",
+        ) from exc
+
+
+_ALLOWED_IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".gif", ".webp"}
+_CONTENT_TYPE_EXT_MAP = {
+    "image/jpeg": ".jpg",
+    "image/jpg": ".jpg",
+    "image/png": ".png",
+    "image/gif": ".gif",
+    "image/webp": ".webp",
+}
+_MAX_PHOTO_BYTES = 5 * 1024 * 1024
+
+
+@employee_router.post("/profile/photo")
+async def upload_my_profile_photo(
+    file: UploadFile = File(...),
+    employee_id: str = Depends(get_current_employee_id),
+) -> Dict[str, Any]:
+    raw_name = os.path.basename(file.filename or "photo.jpg")
+    ext = os.path.splitext(raw_name)[1].lower()
+    if ext not in _ALLOWED_IMAGE_EXTS:
+        ext = _CONTENT_TYPE_EXT_MAP.get((file.content_type or "").lower().strip(), "")
+    if ext not in _ALLOWED_IMAGE_EXTS:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Only JPG, PNG, GIF, and WEBP images are supported.",
+        )
+
+    content = await file.read()
+    if not content:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Uploaded file is empty.",
+        )
+    if len(content) > _MAX_PHOTO_BYTES:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Profile photo must be 5 MB or smaller.",
+        )
+
+    clean_emp = "".join(ch for ch in employee_id.strip().upper() if ch.isalnum() or ch in ("_", "-")) or "EMP"
+    filename = f"emp_{clean_emp}_{int(time.time())}{ext}"
+    photo_dir = _BASE_DIR / "static" / "profile_photo"
+    photo_dir.mkdir(parents=True, exist_ok=True)
+    save_path = photo_dir / filename
+    save_path.write_bytes(content)
+
+    rel_path = f"profile_photo/{filename}"
+    try:
+        updated = update_employee_photo(employee_id, rel_path)
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to save profile photo: {str(exc)}",
+        ) from exc
+
+    return {
+        "success": True,
+        "message": "Profile photo uploaded successfully",
+        "profile_pic": f"/static/{rel_path}",
+        "photo_url": f"/static/{rel_path}",
+        "profile": updated,
+    }
+
+
+@employee_router.post("/profile/photo-url")
+def update_my_profile_photo_url(
+    data: ProfilePhotoUrlRequest,
+    employee_id: str = Depends(get_current_employee_id),
+) -> Dict[str, Any]:
+    try:
+        clean_url = data.photo_url.strip()
+        updated = update_employee_photo(employee_id, clean_url or None)
+        return {
+            "success": True,
+            "message": "Profile photo updated successfully" if clean_url else "Profile photo reset to avatar.",
+            "profile_pic": updated.get("profile_pic"),
+            "photo_url": updated.get("profile_pic"),
+            "profile": updated,
+        }
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to update profile photo URL: {str(exc)}",
+        ) from exc
+
+
+@employee_router.delete("/profile/photo")
+def delete_my_profile_photo(
+    employee_id: str = Depends(get_current_employee_id),
+) -> Dict[str, Any]:
+    try:
+        updated = update_employee_photo(employee_id, None)
+        return {
+            "success": True,
+            "message": "Profile photo removed.",
+            "profile_pic": None,
+            "photo_url": None,
+            "profile": updated,
+        }
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to remove profile photo: {str(exc)}",
         ) from exc
 
 

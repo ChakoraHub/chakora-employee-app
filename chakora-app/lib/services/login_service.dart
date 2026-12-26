@@ -447,6 +447,11 @@ class LoginService {
     return prefs.getString(_kStudentUserName) ?? 'Student';
   }
 
+  Future<String> getStudentEmail() async {
+    final prefs = await SharedPreferences.getInstance();
+    return prefs.getString(_kStudentUserEmail) ?? '';
+  }
+
   Future<void> logoutStudent() async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setBool(_kStudentLoggedIn, false);

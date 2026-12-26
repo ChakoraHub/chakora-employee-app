@@ -1,4 +1,5 @@
 import 'package:dio/dio.dart';
+import 'package:image_picker/image_picker.dart';
 import 'login_service.dart';
 import '../models/leave_model.dart';
 
@@ -36,6 +37,18 @@ class EmployeeApiService {
   EmployeeApiService._internal();
 
   final LoginService _loginService = LoginService();
+
+  static String? resolvePhotoUrl(dynamic rawValue) {
+    final raw = (rawValue ?? '').toString().trim();
+    if (raw.isEmpty) return null;
+    if (raw.startsWith('http://') || raw.startsWith('https://')) {
+      return raw;
+    }
+    if (raw.startsWith('/')) {
+      return '$kApiBaseUrl$raw';
+    }
+    return '$kApiBaseUrl/static/$raw';
+  }
 
   // Helper to extract clean error message from DioException
   String _extractErrorMessage(DioException e) {
@@ -119,6 +132,94 @@ class EmployeeApiService {
         );
       }
       return ApiResult.failure('Failed to update profile', response.statusCode);
+    } on DioException catch (e) {
+      return ApiResult.failure(_extractErrorMessage(e), e.response?.statusCode);
+    } catch (e) {
+      return ApiResult.failure(e.toString());
+    }
+  }
+
+  Future<ApiResult<Map<String, dynamic>>> uploadProfilePhoto(XFile file) async {
+    try {
+      final bytes = await file.readAsBytes();
+      final rawName = file.name.isNotEmpty ? file.name : 'profile_photo.jpg';
+      final formData = FormData.fromMap({
+        'file': MultipartFile.fromBytes(bytes, filename: rawName),
+      });
+      final dio = await _loginService.buildAuthenticatedDio();
+      final response = await dio.post(
+        '/api/employee/profile/photo',
+        data: formData,
+        options: Options(contentType: 'multipart/form-data'),
+      );
+      if (response.statusCode == 200 && response.data is Map) {
+        final body = Map<String, dynamic>.from(response.data as Map);
+        if (body['profile'] is Map) {
+          await _loginService.saveCachedProfile(
+            Map<String, dynamic>.from(body['profile'] as Map),
+          );
+        } else {
+          final existing = await _loginService.getCachedProfile() ?? <String, dynamic>{};
+          existing['profile_pic'] = body['profile_pic'] ?? body['photo_url'];
+          await _loginService.saveCachedProfile(existing);
+        }
+        return ApiResult.success(
+          body,
+          body['message']?.toString() ?? 'Profile photo uploaded successfully',
+        );
+      }
+      return ApiResult.failure('Failed to upload photo', response.statusCode);
+    } on DioException catch (e) {
+      return ApiResult.failure(_extractErrorMessage(e), e.response?.statusCode);
+    } catch (e) {
+      return ApiResult.failure(e.toString());
+    }
+  }
+
+  Future<ApiResult<Map<String, dynamic>>> updateProfilePhotoUrl(String photoUrl) async {
+    try {
+      final dio = await _loginService.buildAuthenticatedDio();
+      final response = await dio.post(
+        '/api/employee/profile/photo-url',
+        data: {'photo_url': photoUrl.trim()},
+      );
+      if (response.statusCode == 200 && response.data is Map) {
+        final body = Map<String, dynamic>.from(response.data as Map);
+        if (body['profile'] is Map) {
+          await _loginService.saveCachedProfile(
+            Map<String, dynamic>.from(body['profile'] as Map),
+          );
+        }
+        return ApiResult.success(
+          body,
+          body['message']?.toString() ?? 'Profile photo updated successfully',
+        );
+      }
+      return ApiResult.failure('Failed to update photo URL', response.statusCode);
+    } on DioException catch (e) {
+      return ApiResult.failure(_extractErrorMessage(e), e.response?.statusCode);
+    } catch (e) {
+      return ApiResult.failure(e.toString());
+    }
+  }
+
+  Future<ApiResult<Map<String, dynamic>>> deleteProfilePhoto() async {
+    try {
+      final dio = await _loginService.buildAuthenticatedDio();
+      final response = await dio.delete('/api/employee/profile/photo');
+      if (response.statusCode == 200 && response.data is Map) {
+        final body = Map<String, dynamic>.from(response.data as Map);
+        if (body['profile'] is Map) {
+          await _loginService.saveCachedProfile(
+            Map<String, dynamic>.from(body['profile'] as Map),
+          );
+        }
+        return ApiResult.success(
+          body,
+          body['message']?.toString() ?? 'Profile photo removed',
+        );
+      }
+      return ApiResult.failure('Failed to remove photo', response.statusCode);
     } on DioException catch (e) {
       return ApiResult.failure(_extractErrorMessage(e), e.response?.statusCode);
     } catch (e) {

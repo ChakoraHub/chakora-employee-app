@@ -148,12 +148,89 @@ class _HomeScreenState extends State<HomeScreen>
   List<BatchItem> _batches = [];
   bool _batchLoading = true;
   String? _batchError;
+  String _studentName = 'Student';
+  String _studentEmail = '';
+
+  static const LinearGradient _headerGradient = LinearGradient(
+    begin: Alignment.topLeft,
+    end: Alignment.bottomRight,
+    colors: [Color(0xFF667EEA), Color(0xFF764BA2)],
+  );
+
+  static const List<Map<String, dynamic>> _quickItems = [
+    {
+      'label': 'Resources',
+      'icon': Icons.menu_book_rounded,
+      'color': Color(0xFF16A34A),
+      'route': '/student/resources',
+    },
+    {
+      'label': 'Blog',
+      'icon': Icons.article_rounded,
+      'color': Color(0xFF6C5CE7),
+      'route': '/blogger',
+    },
+    {
+      'label': 'Meeting',
+      'icon': Icons.video_call_rounded,
+      'color': Color(0xFF0EA5E9),
+      'route': '/meeting',
+    },
+    {
+      'label': 'Report',
+      'icon': Icons.assessment_rounded,
+      'color': Color(0xFF0078D7),
+      'route': '/student/report',
+    },
+    {
+      'label': 'Register',
+      'icon': Icons.app_registration_rounded,
+      'color': Color(0xFFF59E0B),
+      'route': '/student/register',
+    },
+    {
+      'label': 'About Us',
+      'icon': Icons.info_outline_rounded,
+      'color': Color(0xFFEC4899),
+      'route': '/student/about',
+    },
+    {
+      'label': 'Company',
+      'icon': Icons.corporate_fare_rounded,
+      'color': Color(0xFF2563EB),
+      'route': 'about_company',
+    },
+    {
+      'label': 'Founder',
+      'icon': Icons.person_outline_rounded,
+      'color': Color(0xFF764BA2),
+      'route': 'about_founder',
+    },
+  ];
+
+  String get _greeting {
+    final hour = DateTime.now().hour;
+    if (hour < 12) return 'Good Morning';
+    if (hour < 17) return 'Good Afternoon';
+    return 'Good Evening';
+  }
 
   @override
   void initState() {
     super.initState();
     _courseTabController = TabController(length: 5, vsync: this);
+    _loadStudentInfo();
     _fetchUpcomingBatches();
+  }
+
+  Future<void> _loadStudentInfo() async {
+    final name = await LoginService().getStudentName();
+    final email = await LoginService().getStudentEmail();
+    if (!mounted) return;
+    setState(() {
+      _studentName = name.trim().isNotEmpty ? name.trim() : 'Student';
+      _studentEmail = email.trim();
+    });
   }
 
   @override
@@ -225,184 +302,361 @@ class _HomeScreenState extends State<HomeScreen>
     final cs = Theme.of(context).colorScheme;
 
     return Scaffold(
-      appBar: AppBar(
-        backgroundColor: cs.primary,
-        foregroundColor: Colors.white,
-        title: Row(
-          children: [
-            CircleAvatar(
-              radius: 16,
-              backgroundColor: Colors.white,
-              child: Padding(
-                padding: const EdgeInsets.all(2),
-                child: Image.asset(
-                  'assets/images/logo.png',
-                  fit: BoxFit.contain,
-                  errorBuilder: (context, error, stackTrace) =>
-                      const Icon(Icons.school, color: Color(0xFF0078D7), size: 18),
+      backgroundColor: const Color(0xFFF5F6FA),
+      body: CustomScrollView(
+        physics: const BouncingScrollPhysics(),
+        slivers: [
+          SliverAppBar(
+            expandedHeight: 200,
+            pinned: true,
+            backgroundColor: const Color(0xFF667EEA),
+            automaticallyImplyLeading: false,
+            flexibleSpace: FlexibleSpaceBar(
+              background: Container(
+                decoration: const BoxDecoration(gradient: _headerGradient),
+                child: SafeArea(
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(20, 14, 20, 0),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        // Header Row (left-aligned so top-right actions never clash)
+                        Padding(
+                          padding: const EdgeInsets.only(right: 96),
+                          child: Row(
+                            children: [
+                              Container(
+                                width: 36,
+                                height: 36,
+                                decoration: BoxDecoration(
+                                  color: Colors.white,
+                                  borderRadius: BorderRadius.circular(8),
+                                ),
+                                padding: const EdgeInsets.all(4),
+                                child: Image.asset(
+                                  'assets/images/logo.png',
+                                  fit: BoxFit.contain,
+                                  errorBuilder: (c, e, s) => const Icon(
+                                    Icons.school_rounded,
+                                    size: 20,
+                                    color: Color(0xFF0078D7),
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              const Flexible(
+                                child: Text(
+                                  'ChakoraHub',
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    color: Colors.white,
+                                    fontSize: 16,
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(height: 20),
+                        // Greeting + Student Avatar Row
+                        Row(
+                          children: [
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    _greeting,
+                                    style: TextStyle(
+                                      color: Colors.white.withValues(alpha: 0.85),
+                                      fontSize: 14,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 4),
+                                  Text(
+                                    'Welcome, $_studentName!',
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(
+                                      color: Colors.white,
+                                      fontSize: 22,
+                                      fontWeight: FontWeight.w800,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 4),
+                                  Text(
+                                    _studentEmail.isNotEmpty
+                                        ? 'Student Portal • $_studentEmail'
+                                        : 'Student Portal • Learn · Grow · Excel',
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      color: Colors.white.withValues(alpha: 0.78),
+                                      fontSize: 13,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            const SizedBox(width: 12),
+                            CircleAvatar(
+                              radius: 26,
+                              backgroundColor:
+                                  Colors.white.withValues(alpha: 0.25),
+                              child: Text(
+                                _studentName.trim().isNotEmpty
+                                    ? _studentName.trim()[0].toUpperCase()
+                                    : 'S',
+                                style: const TextStyle(
+                                  color: Colors.white,
+                                  fontWeight: FontWeight.w700,
+                                  fontSize: 18,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
+                  ),
                 ),
               ),
             ),
-            const SizedBox(width: 10),
-            const Text(
-              'ChakoraHub',
-              style: TextStyle(
-                fontWeight: FontWeight.bold,
-                fontSize: 18,
-                letterSpacing: 0.5,
+            actions: [
+              PopupMenuButton<String>(
+                icon: const Icon(Icons.more_vert, color: Colors.white),
+                color: Colors.white,
+                shape: const RoundedRectangleBorder(
+                  borderRadius: BorderRadius.all(Radius.circular(12)),
+                ),
+                onSelected: _handleMenuAction,
+                itemBuilder: (_) => [
+                  _popupItem(
+                      value: 'about_us',
+                      icon: Icons.info_outline,
+                      label: 'About Us'),
+                  _popupItem(
+                      value: 'about_company',
+                      icon: Icons.corporate_fare,
+                      label: 'About Company'),
+                  _popupItem(
+                      value: 'about_founder',
+                      icon: Icons.person_outline,
+                      label: 'About Founder'),
+                  _popupItem(
+                      value: 'student_report',
+                      icon: Icons.analytics_outlined,
+                      label: 'Student Report'),
+                  const PopupMenuDivider(),
+                  _popupItem(
+                      value: 'logout',
+                      icon: Icons.logout,
+                      label: 'Logout',
+                      color: Colors.red),
+                ],
               ),
-            ),
-          ],
-        ),
-        actions: [
-          PopupMenuButton<String>(
-            icon: const Icon(Icons.more_vert, color: Colors.white),
-            color: Colors.white,
-            // ✅ Fixed: const shape
-            shape: const RoundedRectangleBorder(
-              borderRadius: BorderRadius.all(Radius.circular(12)),
-            ),
-            onSelected: (value) {
-              switch (value) {
-                case 'about_company':
-                  _showInfoSheet(
-                    context,
-                    title: 'About Chakorahub',
-                    content: 'Chakorahub Academy is a premier IT training institute '
-                        'offering industry-grade courses in Data Integration, '
-                        'Cloud, Python, and more. We bridge the gap between '
-                        'fresh graduates and the IT industry with practical, '
-                        'job-focused training in Telugu & English.',
-                    icon: Icons.corporate_fare,
-                  );
-                  break;
-                case 'about_founder':
-                  _showInfoSheet(
-                    context,
-                    title: 'About the Founder',
-                    content: 'Our founder brings 13+ years of experience in '
-                        'the IT industry with deep expertise in Informatica, '
-                        'Snowflake, Oracle, and Cloud technologies. '
-                        'Passionate about quality education, the founder '
-                        'started C to empower students with '
-                        'real-world skills and placement support.',
-                    icon: Icons.person,
-                  );
-                  break;
-                case 'about_us':
-                  Navigator.pushNamed(context, '/student/about');
-                  break;
-                case 'student_report':
-                  Navigator.pushNamed(context, '/student/report');
-                  break;
-                case 'logout':
-                  _showLogoutDialog(context);
-                  break;
-              }
-            },
-            itemBuilder: (_) => [
-              _popupItem(
-                  value: 'about_us',
-                  icon: Icons.info_outline,
-                  label: 'About Us'),
-              _popupItem(
-                  value: 'about_company',
-                  icon: Icons.corporate_fare,
-                  label: 'About Company'),
-              _popupItem(
-                  value: 'about_founder',
-                  icon: Icons.person_outline,
-                  label: 'About Founder'),
-              _popupItem(
-                  value: 'student_report',
-                  icon: Icons.analytics_outlined,
-                  label: 'Student Report'),
-              const PopupMenuDivider(),
-              _popupItem(
-                  value: 'logout',
-                  icon: Icons.logout,
-                  label: 'Logout',
-                  color: Colors.red),
+              IconButton(
+                icon: const Icon(Icons.logout_rounded, color: Colors.white),
+                tooltip: 'Logout',
+                onPressed: () => _showLogoutDialog(context),
+              ),
             ],
           ),
+          SliverPadding(
+            padding: const EdgeInsets.all(16),
+            sliver: SliverList(
+              delegate: SliverChildListDelegate([
+                // Quick Access Section
+                _buildSectionTitle('Quick Access'),
+                const SizedBox(height: 12),
+                _buildQuickAccessGrid(),
+                const SizedBox(height: 20),
+
+                // Overview Cards (matching Employee Portal metrics)
+                _buildSectionTitle('Portal Overview'),
+                const SizedBox(height: 12),
+                Row(
+                  children: [
+                    Expanded(
+                      child: _StudentSummaryCard(
+                        title: 'Courses Offered',
+                        value: '${_courses.length}',
+                        icon: Icons.school_rounded,
+                        color: const Color(0xFF0078D7),
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: _StudentSummaryCard(
+                        title: 'Active & Upcoming Batches',
+                        value: _batchLoading ? '...' : '${_batches.length}',
+                        icon: Icons.calendar_month_rounded,
+                        color: const Color(0xFF6C5CE7),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 20),
+
+                // Upcoming Batches
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    _buildSectionTitle('Upcoming Batches'),
+                    IconButton(
+                      tooltip: 'Refresh batches',
+                      onPressed: _fetchUpcomingBatches,
+                      icon: const Icon(Icons.refresh_rounded,
+                          size: 20, color: Color(0xFF0078D7)),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 4),
+                _buildUpcomingBatches(cs),
+                const SizedBox(height: 20),
+
+                // Courses We Offer
+                _buildSectionTitle('Courses We Offer'),
+                const SizedBox(height: 8),
+                Container(
+                  decoration: BoxDecoration(
+                    color: Colors.white,
+                    borderRadius: BorderRadius.circular(14),
+                    boxShadow: [
+                      BoxShadow(
+                        color: Colors.black.withValues(alpha: 0.04),
+                        blurRadius: 10,
+                        offset: const Offset(0, 4),
+                      ),
+                    ],
+                  ),
+                  child: _buildCoursesSection(cs),
+                ),
+                const SizedBox(height: 24),
+              ]),
+            ),
+          ),
         ],
-      ),
-      body: SingleChildScrollView(
-        physics: const BouncingScrollPhysics(),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            _buildWelcomeBanner(cs),
-            _buildSectionHeader('🗓️ Upcoming Batches', cs),
-            _buildUpcomingBatches(cs),
-            _buildSectionHeader('📚 Courses We Offer', cs),
-            _buildCoursesSection(cs),
-            const SizedBox(height: 24),
-          ],
-        ),
       ),
       bottomNavigationBar: _buildBottomNavBar(cs),
     );
   }
 
-  // ─────────────────────────────────────────
-  // WIDGET BUILDERS
-  // ─────────────────────────────────────────
+  void _handleMenuAction(String value) {
+    switch (value) {
+      case 'about_company':
+        _showInfoSheet(
+          context,
+          title: 'About ChakoraHub',
+          content: 'ChakoraHub Academy is a premier IT training institute '
+              'offering industry-grade courses in Data Integration, '
+              'Cloud, Python, and more. We bridge the gap between '
+              'fresh graduates and the IT industry with practical, '
+              'job-focused training in Telugu & English.',
+          icon: Icons.corporate_fare,
+        );
+        break;
+      case 'about_founder':
+        _showInfoSheet(
+          context,
+          title: 'About the Founder',
+          content: 'Our founder brings 13+ years of experience in '
+              'the IT industry with deep expertise in Informatica, '
+              'Snowflake, Oracle, and Cloud technologies. '
+              'Passionate about quality education, the founder '
+              'started ChakoraHub to empower students with '
+              'real-world skills and placement support.',
+          icon: Icons.person,
+        );
+        break;
+      case 'about_us':
+        Navigator.pushNamed(context, '/student/about');
+        break;
+      case 'student_report':
+        Navigator.pushNamed(context, '/student/report');
+        break;
+      case 'logout':
+        _showLogoutDialog(context);
+        break;
+    }
+  }
 
-  Widget _buildWelcomeBanner(ColorScheme cs) {
-    return Container(
-      width: double.infinity,
-      margin: const EdgeInsets.all(16),
-      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 18),
-      decoration: BoxDecoration(
-        gradient: LinearGradient(
-          // ✅ Fixed: withOpacity → withValues(alpha:)
-          colors: [cs.primary, cs.primary.withValues(alpha: 0.75)],
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-        ),
-        borderRadius: BorderRadius.circular(16),
-        boxShadow: [
-          BoxShadow(
-            // ✅ Fixed: withOpacity → withValues(alpha:)
-            color: cs.primary.withValues(alpha: 0.35),
-            blurRadius: 12,
-            offset: const Offset(0, 4),
-          ),
-        ],
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          const Text(
-            'Welcome to Chakorahub👋',
-            style: TextStyle(
-                color: Colors.white,
-                fontSize: 20,
-                fontWeight: FontWeight.bold),
-          ),
-          const SizedBox(height: 6),
-          Text(
-            'Explore our upcoming batches and enroll today!',
-            style: TextStyle(
-              // ✅ Fixed: withOpacity → withValues(alpha:)
-              color: Colors.white.withValues(alpha: 0.88),
-              fontSize: 13.5,
-            ),
-          ),
-        ],
+  Widget _buildSectionTitle(String title) {
+    return Text(
+      title,
+      style: const TextStyle(
+        fontSize: 16,
+        fontWeight: FontWeight.w700,
+        color: Color(0xFF1E293B),
       ),
     );
   }
 
-  Widget _buildSectionHeader(String title, ColorScheme cs) {
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
-      child: Text(
-        title,
-        style: TextStyle(
-            fontSize: 17, fontWeight: FontWeight.w700, color: cs.primary),
+  Widget _buildQuickAccessGrid() {
+    return GridView.builder(
+      shrinkWrap: true,
+      physics: const NeverScrollableScrollPhysics(),
+      gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+        crossAxisCount: 4,
+        childAspectRatio: 0.85,
+        crossAxisSpacing: 8,
+        mainAxisSpacing: 8,
       ),
+      itemCount: _quickItems.length,
+      itemBuilder: (context, index) {
+        final item = _quickItems[index];
+        final color = item['color'] as Color;
+        final route = item['route'] as String;
+        return Material(
+          color: Colors.white,
+          borderRadius: BorderRadius.circular(14),
+          elevation: 0,
+          child: InkWell(
+            borderRadius: BorderRadius.circular(14),
+            onTap: () {
+              if (route.startsWith('/')) {
+                Navigator.pushNamed(context, route);
+              } else {
+                _handleMenuAction(route);
+              }
+            },
+            child: Container(
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(color: Colors.grey.shade100),
+              ),
+              padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 4),
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  Container(
+                    width: 42,
+                    height: 42,
+                    decoration: BoxDecoration(
+                      color: color.withValues(alpha: 0.12),
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    child: Icon(item['icon'] as IconData, color: color, size: 22),
+                  ),
+                  const SizedBox(height: 6),
+                  Text(
+                    item['label'] as String,
+                    textAlign: TextAlign.center,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w600,
+                      color: Color(0xFF334155),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+      },
     );
   }
 
@@ -725,7 +979,6 @@ class _HomeScreenState extends State<HomeScreen>
     showDialog(
       context: context,
       builder: (_) => AlertDialog(
-        // ✅ Fixed: const shape
         shape: const RoundedRectangleBorder(
           borderRadius: BorderRadius.all(Radius.circular(16)),
         ),
@@ -742,8 +995,77 @@ class _HomeScreenState extends State<HomeScreen>
               Navigator.pop(context);
               _logout();
             },
-            child:
-                const Text('Logout', style: TextStyle(color: Colors.white)),
+            child: const Text('Logout', style: TextStyle(color: Colors.white)),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _StudentSummaryCard extends StatelessWidget {
+  final String title;
+  final String value;
+  final IconData icon;
+  final Color color;
+
+  const _StudentSummaryCard({
+    required this.title,
+    required this.value,
+    required this.icon,
+    required this.color,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(14),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: 0.04),
+            blurRadius: 10,
+            offset: const Offset(0, 4),
+          ),
+        ],
+      ),
+      child: Row(
+        children: [
+          Container(
+            padding: const EdgeInsets.all(10),
+            decoration: BoxDecoration(
+              color: color.withValues(alpha: 0.12),
+              borderRadius: BorderRadius.circular(10),
+            ),
+            child: Icon(icon, color: color, size: 22),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  value,
+                  style: TextStyle(
+                    fontSize: 20,
+                    fontWeight: FontWeight.w800,
+                    color: color,
+                  ),
+                ),
+                Text(
+                  title,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    fontSize: 12,
+                    color: Color(0xFF64748B),
+                    fontWeight: FontWeight.w500,
+                  ),
+                ),
+              ],
+            ),
           ),
         ],
       ),

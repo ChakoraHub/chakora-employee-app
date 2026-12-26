@@ -21,6 +21,7 @@ class _EmployeeHomeDashboardScreenState
   String _employeeName = 'Employee';
   String _department = '';
   String _designation = '';
+  String? _profilePhotoUrl;
   String _leaveBalance = '--';
   String _daysAttended = '--';
   bool _isLoadingMetrics = true;
@@ -38,6 +39,19 @@ class _EmployeeHomeDashboardScreenState
         _employeeName = session.employeeName.isNotEmpty ? session.employeeName : 'Employee';
         _department = session.department;
         _designation = session.designation;
+      });
+    }
+    final profile = await EmployeeApiService().getProfile();
+    if (profile != null && mounted) {
+      final fullName = (profile['full_name'] ?? '').toString().trim();
+      final dept = (profile['department'] ?? '').toString().trim();
+      final desig = (profile['designation'] ?? '').toString().trim();
+      final resolvedPhoto = EmployeeApiService.resolvePhotoUrl(profile['profile_pic']);
+      setState(() {
+        if (fullName.isNotEmpty) _employeeName = fullName;
+        if (dept.isNotEmpty) _department = dept;
+        if (desig.isNotEmpty) _designation = desig;
+        _profilePhotoUrl = resolvedPhoto;
       });
     }
     _loadMetrics();
@@ -190,91 +204,121 @@ class _EmployeeHomeDashboardScreenState
                 decoration: const BoxDecoration(gradient: _headerGradient),
                 child: SafeArea(
                   child: Padding(
-                    padding: const EdgeInsets.fromLTRB(20, 16, 20, 0),
+                    padding: const EdgeInsets.fromLTRB(20, 14, 20, 0),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        // Header Row
-                        Row(
-                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                          children: [
-                            // Logo + App Name
-                            Row(
-                              children: [
-                                Container(
-                                  width: 36,
-                                  height: 36,
-                                  decoration: BoxDecoration(
-                                    color: Colors.white,
-                                    borderRadius: BorderRadius.circular(8),
-                                  ),
-                                  padding: const EdgeInsets.all(4),
-                                  child: Image.asset(
-                                    'assets/images/logo.png',
-                                    fit: BoxFit.contain,
-                                    errorBuilder: (c, e, s) => const Icon(
-                                      Icons.favorite_rounded,
-                                      size: 20,
-                                      color: Color(0xFF00BFA5),
-                                    ),
+                        // Header Row (left-aligned so top-right AppBar actions never clash)
+                        Padding(
+                          padding: const EdgeInsets.only(right: 132),
+                          child: Row(
+                            children: [
+                              Container(
+                                width: 36,
+                                height: 36,
+                                decoration: BoxDecoration(
+                                  color: Colors.white,
+                                  borderRadius: BorderRadius.circular(8),
+                                ),
+                                padding: const EdgeInsets.all(4),
+                                child: Image.asset(
+                                  'assets/images/logo.png',
+                                  fit: BoxFit.contain,
+                                  errorBuilder: (c, e, s) => const Icon(
+                                    Icons.favorite_rounded,
+                                    size: 20,
+                                    color: Color(0xFF00BFA5),
                                   ),
                                 ),
-                                const SizedBox(width: 8),
-                                const Text(
+                              ),
+                              const SizedBox(width: 8),
+                              const Flexible(
+                                child: Text(
                                   'ChakoraHub',
+                                  overflow: TextOverflow.ellipsis,
                                   style: TextStyle(
                                     color: Colors.white,
                                     fontSize: 16,
                                     fontWeight: FontWeight.w700,
                                   ),
                                 ),
-                              ],
+                              ),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(height: 20),
+                        // Greeting + Profile Avatar Row
+                        Row(
+                          children: [
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    _greeting,
+                                    style: TextStyle(
+                                      color: Colors.white.withOpacity(0.85),
+                                      fontSize: 14,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 4),
+                                  Text(
+                                    'Welcome, $_employeeName!',
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(
+                                      color: Colors.white,
+                                      fontSize: 22,
+                                      fontWeight: FontWeight.w800,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 4),
+                                  Text(
+                                    _designation.isNotEmpty
+                                        ? '$_designation • $_department'
+                                        : 'Employee Portal',
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      color: Colors.white.withOpacity(0.75),
+                                      fontSize: 13,
+                                    ),
+                                  ),
+                                ],
+                              ),
                             ),
-                            // Avatar
-                            CircleAvatar(
-                              radius: 20,
-                              backgroundColor:
-                                  Colors.white.withOpacity(0.25),
-                              child: Text(
-                                _employeeName.trim().isNotEmpty ? _employeeName.trim()[0].toUpperCase() : 'E',
-                                style: TextStyle(
-                                  color: Colors.white,
-                                  fontWeight: FontWeight.w700,
-                                  fontSize: 16,
+                            const SizedBox(width: 12),
+                            GestureDetector(
+                              onTap: () async {
+                                await Navigator.pushNamed(context, '/personal-details');
+                                _loadSession();
+                              },
+                              child: Tooltip(
+                                message: 'View / Update Profile',
+                                child: CircleAvatar(
+                                  radius: 26,
+                                  backgroundColor: Colors.white.withOpacity(0.25),
+                                  backgroundImage: (_profilePhotoUrl != null &&
+                                          _profilePhotoUrl!.isNotEmpty)
+                                      ? NetworkImage(_profilePhotoUrl!)
+                                      : null,
+                                  child: (_profilePhotoUrl == null ||
+                                          _profilePhotoUrl!.isEmpty)
+                                      ? Text(
+                                          _employeeName.trim().isNotEmpty
+                                              ? _employeeName.trim()[0].toUpperCase()
+                                              : 'E',
+                                          style: const TextStyle(
+                                            color: Colors.white,
+                                            fontWeight: FontWeight.w700,
+                                            fontSize: 18,
+                                          ),
+                                        )
+                                      : null,
                                 ),
                               ),
                             ),
                           ],
-                        ),
-                        const SizedBox(height: 24),
-                        // Greeting
-                        Text(
-                          _greeting,
-                          style: TextStyle(
-                            color: Colors.white.withOpacity(0.85),
-                            fontSize: 14,
-                          ),
-                        ),
-                        const SizedBox(height: 4),
-                        Text(
-                          'Welcome, $_employeeName!',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            color: Colors.white,
-                            fontSize: 22,
-                            fontWeight: FontWeight.w800,
-                          ),
-                        ),
-                        const SizedBox(height: 4),
-                        Text(
-                          _designation.isNotEmpty ? '$_designation • $_department' : 'Employee Portal',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            color: Colors.white.withOpacity(0.75),
-                            fontSize: 13,
-                          ),
                         ),
                       ],
                     ),
@@ -283,6 +327,14 @@ class _EmployeeHomeDashboardScreenState
               ),
             ),
             actions: [
+              IconButton(
+                icon: const Icon(Icons.person_outline_rounded, color: Colors.white),
+                tooltip: 'My Profile',
+                onPressed: () async {
+                  await Navigator.pushNamed(context, '/personal-details');
+                  _loadSession();
+                },
+              ),
               IconButton(
                 icon: const Icon(Icons.notifications_outlined,
                     color: Colors.white),

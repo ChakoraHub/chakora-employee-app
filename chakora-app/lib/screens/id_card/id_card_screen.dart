@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:image_picker/image_picker.dart';
 import 'package:intl/intl.dart';
 import '../../services/employee_api_service.dart';
 import '../../services/login_service.dart';
@@ -634,8 +635,72 @@ class _IdCardScreenState extends State<IdCardScreen> {
                   ),
                 ),
                 const SizedBox(height: 16),
+                Row(
+                  children: [
+                    Expanded(
+                      child: OutlinedButton.icon(
+                        onPressed: () async {
+                          final picker = ImagePicker();
+                          final picked = await picker.pickImage(
+                            source: ImageSource.gallery,
+                            maxWidth: 1024,
+                            maxHeight: 1024,
+                            imageQuality: 85,
+                          );
+                          if (picked == null || !ctx.mounted) return;
+                          Navigator.of(ctx).pop();
+                          _showSnack('Uploading photo...');
+                          final res = await EmployeeApiService().uploadProfilePhoto(picked);
+                          if (!mounted) return;
+                          if (res.isSuccess && res.data != null) {
+                            final pic = (res.data!['profile_pic'] ?? res.data!['photo_url'] ?? '').toString();
+                            setState(() {
+                              _idCard = _idCard!.copyWith(photoUrl: pic, profileImage: pic);
+                            });
+                            _showSnack(res.message.isNotEmpty ? res.message : 'Profile photo uploaded.');
+                          } else {
+                            _showSnack(res.message.isNotEmpty ? res.message : 'Failed to upload photo.');
+                          }
+                        },
+                        icon: const Icon(Icons.photo_library_outlined, size: 16),
+                        label: const Text('Gallery', style: TextStyle(fontSize: 12)),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: OutlinedButton.icon(
+                        onPressed: () async {
+                          final picker = ImagePicker();
+                          final picked = await picker.pickImage(
+                            source: ImageSource.camera,
+                            maxWidth: 1024,
+                            maxHeight: 1024,
+                            imageQuality: 85,
+                          );
+                          if (picked == null || !ctx.mounted) return;
+                          Navigator.of(ctx).pop();
+                          _showSnack('Uploading photo...');
+                          final res = await EmployeeApiService().uploadProfilePhoto(picked);
+                          if (!mounted) return;
+                          if (res.isSuccess && res.data != null) {
+                            final pic = (res.data!['profile_pic'] ?? res.data!['photo_url'] ?? '').toString();
+                            setState(() {
+                              _idCard = _idCard!.copyWith(photoUrl: pic, profileImage: pic);
+                            });
+                            _showSnack(res.message.isNotEmpty ? res.message : 'Profile photo uploaded.');
+                          } else {
+                            _showSnack(res.message.isNotEmpty ? res.message : 'Failed to upload photo.');
+                          }
+                        },
+                        icon: const Icon(Icons.camera_alt_outlined, size: 16),
+                        label: const Text('Camera', style: TextStyle(fontSize: 12)),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 12),
                 const Text(
-                  'Update Photo URL:',
+                  'Or Update Photo URL:',
                   style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13),
                 ),
                 const SizedBox(height: 6),
@@ -658,12 +723,18 @@ class _IdCardScreenState extends State<IdCardScreen> {
           ),
           actions: [
             TextButton(
-              onPressed: () {
+              onPressed: () async {
                 Navigator.of(ctx).pop();
-                setState(() {
-                  _idCard = _idCard!.copyWith(profileImage: '');
-                });
-                _showSnack('Default digital avatar restored.');
+                final res = await EmployeeApiService().deleteProfilePhoto();
+                if (!mounted) return;
+                if (res.isSuccess) {
+                  setState(() {
+                    _idCard = _idCard!.copyWith(photoUrl: '', profileImage: '');
+                  });
+                  _showSnack('Default digital avatar restored.');
+                } else {
+                  _showSnack(res.message.isNotEmpty ? res.message : 'Failed to reset photo.');
+                }
               },
               child: const Text('Use Avatar', style: TextStyle(color: Colors.orange)),
             ),
@@ -677,15 +748,21 @@ class _IdCardScreenState extends State<IdCardScreen> {
                 foregroundColor: Colors.white,
                 shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(6)),
               ),
-              onPressed: () {
+              onPressed: () async {
                 final newUrl = urlController.text.trim();
                 Navigator.of(ctx).pop();
-                setState(() {
-                  _idCard = _idCard!.copyWith(profileImage: newUrl);
-                });
-                _showSnack('Profile photo updated.');
+                final res = await EmployeeApiService().updateProfilePhotoUrl(newUrl);
+                if (!mounted) return;
+                if (res.isSuccess) {
+                  setState(() {
+                    _idCard = _idCard!.copyWith(photoUrl: newUrl, profileImage: newUrl);
+                  });
+                  _showSnack('Profile photo updated.');
+                } else {
+                  _showSnack(res.message.isNotEmpty ? res.message : 'Failed to update photo URL.');
+                }
               },
-              child: const Text('Save Photo'),
+              child: const Text('Save URL'),
             ),
           ],
         );
